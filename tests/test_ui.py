@@ -132,7 +132,15 @@ def main():
         mgr.set_values(dusk["id"], "output", {"save_file": True, "path": str(output)})
         mgr.set_values(dusk["id"], "camera", {"camera": {"name": "Missing camera", "handle": None}})
         night = mgr.get("Exterior / Night")
-        mgr.set_values(night["id"], "output", {"save_file": True, "path": "{unfinished"})
+        from scene_manager.core import validate
+        try:
+            mgr.set_values(night["id"], "output", {"save_file": True, "path": "{unfinished"})
+            check(False, "set_values refuses a malformed output template")
+        except validate.ValidationError:
+            check(True, "set_values refuses a malformed output template")
+        # data saved before input checks existed can still hold one: put it in directly
+        mgr.set_values(night["id"], "output", {"save_file": True, "path": "C:/out/night.exr"})
+        mgr.get(night["id"])["modules"]["output"]["values"]["path"] = "{unfinished"
         panel.checked = {mgr.get("Exterior")["id"], day["id"]}
         active = mgr.data["active"]
         panel.pages.setCurrentIndex(1)
@@ -144,8 +152,9 @@ def main():
               and rows["Exterior / Day"].text(5) == str(output), "queue: reports a shared existing file")
         check("Stored camera unavailable" in rows["Exterior / Dusk"].toolTip(4),
               "queue: reports a missing stored camera")
-        check("Invalid output template" in rows["Exterior / Night"].toolTip(4),
-              "queue: a malformed output template leaves the queue usable")
+        night_tip = rows["Exterior / Night"].toolTip(4)
+        check(night_tip and ("Invalid output template" in night_tip or "not closed" in night_tip),
+              "queue: a malformed output template leaves the queue usable (%s)" % night_tip)
         check(panel.queue.topLevelItemCount() == len(rows),
               "queue: expanding a folder and a checked child does not duplicate the child")
         check(mgr.data["active"] == active, "queue: checking leaves the active setup in place")
