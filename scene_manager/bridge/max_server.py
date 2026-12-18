@@ -15,7 +15,7 @@ import traceback
 from PySide6 import QtCore, QtNetwork
 
 from .. import config
-from . import commands
+from . import commands, validation
 
 _server = None
 
@@ -119,7 +119,8 @@ class BridgeServer(QtCore.QObject):
             if batch.busy() and not _READ_ONLY.match(str(req.get("cmd"))):
                 return {"ok": False, "error": "3ds Max is batch rendering; cancel the batch or wait for it to finish",
                         "id": rid}
-            return {"ok": True, "result": fn(**(req.get("args") or {})), "id": rid}
+            args = validation.check_call(req.get("cmd"), fn, req.get("args"))
+            return {"ok": True, "result": fn(**args), "id": rid}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "traceback": traceback.format_exc(),
                     "id": rid}
