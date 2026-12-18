@@ -28,3 +28,14 @@ def register(mcp, call):
     def import_xref_setups(index: int | None = None) -> dict:
         """Copy the setups of one XRef Scene (index from list_xref_setups; omit for all) into this scene."""
         return call("import_xref_setups", index=index)
+
+    @mcp.tool()
+    def export_setups(names: list[str], path: str) -> dict:
+        """Save setups (a folder means every setup inside it) to a preset .json file to share with the team.
+        Inherited values are baked in and each setup remembers its folder."""
+        return call("export_setups", names=names, path=path)
+
+    @mcp.tool()
+    def import_setups(path: str, folder: str | None = None) -> dict:
+        """Add the setups of a preset .json file; their folders are recreated (below `folder` if given)."""
+        return call("import_setups", path=path, folder=folder)

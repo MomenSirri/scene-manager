@@ -61,12 +61,18 @@ def ui_state():
     mgr = get_manager()
     cols = [m for m in registry.modules() if m.column]
     items = []
+    by_name = {}
+    for it in mgr.items:
+        by_name.setdefault(it["name"].lower(), []).append(it)
     for it in mgr.items:
         d = {"id": it["id"], "type": it["type"], "name": it["name"], "parent": it.get("parent"),
              "color": it.get("color"), "tags": it.get("tags") or [], "description": it.get("description") or "",
              "thumb": bool(it.get("thumbnail"))}
         if it["type"] == "setup":
             d["summary"] = {m.key: mgr.summary(it, m.key) for m in cols}
+        twins = by_name.get(it["name"].lower(), [])
+        if len(twins) > 1:  # same name in another folder: the app marks it, Claude must use the path
+            d["same_name"] = [mgr.path(t) for t in twins if t is not it]
         items.append(d)
     from ..core import repair
     from . import commands

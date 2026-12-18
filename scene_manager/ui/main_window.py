@@ -1658,7 +1658,13 @@ class SetupTree(QtWidgets.QTreeWidget):
             (self.panel.checked.add if state == QtCore.Qt.Checked else self.panel.checked.discard)(iid)
         text = w.text(0).strip()
         if text and text != item["name"]:
-            self.mgr.update_item(iid, name=text)
+            try:
+                self.mgr.update_item(iid, name=text)
+            except ValueError as e:  # too long, " / ", control characters: keep the old name
+                self.blockSignals(True)
+                w.setText(0, item["name"])
+                self.blockSignals(False)
+                print("Scene Manager: %s" % e)
         elif not text:
             self.blockSignals(True)
             w.setText(0, item["name"])

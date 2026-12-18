@@ -88,6 +88,8 @@ export function Tree(p: Props) {
                   onBlur={(e) => p.onRename(item.id, e.target.value.trim() || null)}
                   onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") p.onRename(item.id, null); }} />
               : <span className="name" title={item.description || item.name}>{item.name}</span>}
+            {item.same_name && item.same_name.length > 0 && p.renaming !== item.id &&
+              <span className="twin" title={`Same name as ${item.same_name.join(", ")}. Claude and scripts must use the full path; renaming one avoids mix-ups.`}>2×</span>}
             {folder ? <span className="col count">{count}</span>
               : cols.map((c) => <span key={c.key} className="col" title={item.summary?.[c.key]}>{item.summary?.[c.key]}</span>)}
           </div>

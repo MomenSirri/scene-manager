@@ -4,6 +4,7 @@ import getpass
 import glob
 import os
 import re
+import string
 
 from pymxs import runtime as rt
 
@@ -108,6 +109,68 @@ def version_text(template, context):
         if m:
             found = max(found, int(m.group(1)))
     return str(found + 1).zfill(pad)
+
+
+# Characters Windows refuses in a file or folder name. ':' is allowed only after a drive letter.
+_BAD_CHARS = '<>"|?*'
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def template_problems(template, extra_tokens=(), what="output path"):
+    """Problems of an output path template, as readable sentences ([] when it is fine).
+
+    Catches what used to pass silently and fail only when rendering (re-test 2026-12-18, #2):
+    an unclosed or stray brace ("C:/o/{.exr"), a token nobody defines ("{unknown_token}"), characters
+    Windows refuses in a file name (< > " | ? * and ':' outside the drive), control characters, and a
+    path that ends in a folder (3ds Max needs a file name with an extension to pick the image format).
+    extra_tokens: custom token names from the Output builder (they are known too)."""
+    t = str(template or "")
+    if not t.strip():
+        return []
+    out = []
+    names = []
+    try:
+        for _lit, field, spec, conv in string.Formatter().parse(t):
+            if field is None:
+                continue
+            if field == "" or not re.match(r"^\w+$", field) or spec or conv:
+                out.append("%s: %r is not a token; tokens look like {setup}" % (what, "{" + field + (":" + spec if spec else "") + "}"))
+                continue
+            names.append(field)
+    except ValueError:
+        out.append("%s: a { or } is not closed (write tokens as {setup}; a literal brace is not allowed)" % what)
+        return out
+    known = set(TOKENS) | {str(x).strip().strip("{}") for x in extra_tokens}
+    unknown = sorted({n for n in names if n not in known})
+    if unknown:
+        out.append("%s: unknown token%s %s. Known: %s%s" % (
+            what, "s" if len(unknown) > 1 else "", ", ".join("{%s}" % n for n in unknown),
+            ", ".join("{%s}" % k for k in TOKENS),
+            "; add a custom token in Output builder for anything else" if not extra_tokens else
+            ", custom: " + ", ".join("{%s}" % k for k in sorted(known - set(TOKENS)))))
+    plain = re.sub(r"\{[^{}]*\}", "x", t)  # tokens resolve to clean text, so check only the literal parts
+    if any(ord(c) < 32 for c in plain):
+        out.append("%s contains a control character (a pasted line break or tab?)" % what)
+    bad = sorted({c for c in plain if c in _BAD_CHARS})
+    body = plain.strip()
+    if body.startswith("\\\\") or body.startswith("//"):
+        rest = body[2:]
+    elif _DRIVE.match(body):
+        rest = body[2:]
+    else:
+        rest = body
+    if ":" in rest:
+        bad.append(":")
+    if bad:
+        out.append("%s has characters Windows does not allow in file names: %s" % (what, " ".join(bad)))
+    tail = re.split(r"[\\/]", body)[-1]
+    if not tail:
+        out.append("%s ends with a folder; add a file name such as {setup}.exr" % what)
+    elif "." not in tail.strip(".") or tail.endswith("."):
+        out.append("%s needs a file extension (.exr, .png, .jpg, ...) so 3ds Max knows the format" % what)
+    elif any(part != part.rstrip(" .") for part in re.split(r"[\\/]", body)[:-1] if part not in ("", ".", "..")):
+        out.append("%s has a folder name ending in a space or dot; Windows drops those, so the folder would not match" % what)
+    return out
 
 
 def matches(template, value):

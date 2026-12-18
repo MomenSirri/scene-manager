@@ -34,10 +34,15 @@ class OutputModule(Module):
         }
 
     def apply(self, values, context):
+        try:
+            path = tokens.resolve(values.get("path", ""), context)
+        except (ValueError, IndexError, KeyError) as e:
+            # a path stored before set-time checks existed ("C:/o/{.exr"): say why, change nothing
+            bad = tokens.template_problems(values.get("path", ""), list(context))
+            raise ValueError("; ".join(bad) or "output path %r: %s" % (values.get("path"), e))
         rt.renderWidth = int(values["width"])
         rt.renderHeight = int(values["height"])
         rt.renderPixelAspect = float(values.get("pixel_aspect", 1.0))
-        path = tokens.resolve(values.get("path", ""), context)
         if path and values.get("save_file"):
             folder = os.path.dirname(path)
             if folder and not os.path.isdir(folder):

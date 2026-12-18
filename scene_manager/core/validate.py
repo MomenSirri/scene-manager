@@ -216,6 +216,8 @@ def _check_time(merged, given):
         s, e = merged.get("start"), merged.get("end")
         if isinstance(s, int) and isinstance(e, int) and e < s:
             out.append("time: end frame %d is before start frame %d" % (e, s))
+    if merged.get("mode") == "frames" and {"mode", "frames"} & set(given) and not str(merged.get("frames") or "").strip():
+        out.append("time: the frame list is empty; type frames like 1,3,5-12 or pick another type")
     if "frames" in given and isinstance(given.get("frames"), str) and given["frames"].strip():
         for part in given["frames"].replace(" ", "").split(","):
             if not re.match(r"^-?\d+(--?\d+)?$", part):
@@ -245,10 +247,44 @@ def _check_sun(merged, given):
 CROSS_CHECKS = {"time": _check_time, "sun": _check_sun}
 
 
-def check(module, values, own=None):
+# ---- checks against the scene and the setup data --------------------------------------------------
+# Kinds that name a file to read: refused when the file is missing (re-test 2026-12-18, #10).
+INPUT_FILE_KINDS = ("hdri", "image", "rps")
+# Kinds that hold an output path template (re-test 2026-12-18, #2).
+OUTPUT_PATH_KINDS = ("path",)
+
+
+def _scene_problems(module, out, scene):
+    """Problems that need the scene (layers, files) or the whole setup data (custom tokens)."""
+    problems = []
+    tokens_ = None
+    for p in module.props:
+        if p.key not in out:
+            continue
+        v = out[p.key]
+        if p.kind in OUTPUT_PATH_KINDS and isinstance(v, str) and v.strip():
+            from . import tokens
+            if tokens_ is None:
+                tokens_ = scene.custom_tokens() if scene is not None else ()
+            extra = list(tokens_)
+            problems.extend(tokens.template_problems(v, extra, what="%s %s" % (module.label or module.key, p.label)))
+        elif p.kind in INPUT_FILE_KINDS and isinstance(v, str) and v.strip() and "{" not in v and scene is not None:
+            if scene.missing_file(v.strip()):
+                problems.append("%s %s: file not found: %s (is the drive or network share connected?)" % (
+                    module.label or module.key, p.label, v.strip()))
+    if module.key == "layers" and scene is not None and isinstance(out.get("layers"), dict):
+        unknown = sorted(n for n, row in out["layers"].items() if row is not None and not scene.layer_exists(n))
+        if unknown:
+            problems.append("Layers: no layer named %s in this scene" % ", ".join(repr(n) for n in unknown))
+    return problems
+
+
+def check(module, values, own=None, scene=None):
     """Validate and normalise `values` (a dict of prop -> value) for `module`.
 
     own: the values the item already stores for this module (for checks across props).
+    scene: optional object with custom_tokens(), missing_file(path), layer_exists(name) (SetupManager
+    passes one); without it only checks that need no scene run.
     Raises ValidationError listing every problem; returns the normalised dict otherwise."""
     if not isinstance(values, dict):
         raise ValidationError(["%s: values must be {property: value}, got %s" % (module.key, type(values).__name__)])
@@ -271,6 +307,32 @@ def check(module, values, own=None):
     if not problems and module.key in CROSS_CHECKS:
         merged = dict(own or {}, **out)
         problems.extend(CROSS_CHECKS[module.key](merged, out))
+    if not problems:
+        problems.extend(_scene_problems(module, out, scene))
     if problems:
         raise ValidationError(problems)
     return out
+
+
+# ---- setup and folder names ------------------------------------------------------------------
+NAME_MAX = 100  # long enough for "Exterior Dusk Camera 03 - client review v2", short enough for tokens and file names
+PATH_SEPARATOR = " / "
+
+
+def check_name(name, what="setup"):
+    """Return the trimmed name or raise ValueError (re-test 2026-12-18, #3).
+
+    Refused: empty or blank, control characters, longer than NAME_MAX, and " / " (the separator of
+    paths like "Street / Dusk", so such a name could never be addressed)."""
+    if not isinstance(name, str):
+        raise ValueError("A %s name must be text, got %s" % (what, type(name).__name__))
+    n = " ".join(name.split()) if any(c in name for c in "\t\r\n") else name.strip()
+    if not n:
+        raise ValueError("A %s name cannot be empty or only spaces" % what)
+    if any(ord(c) < 32 or ord(c) == 127 for c in n):
+        raise ValueError("A %s name cannot contain control characters" % what)
+    if len(n) > NAME_MAX:
+        raise ValueError("A %s name can have at most %d characters (this one has %d)" % (what, NAME_MAX, len(n)))
+    if PATH_SEPARATOR in n:
+        raise ValueError("A %s name cannot contain \" / \" (it separates folders in paths like \"Street / Dusk\")" % what)
+    return n

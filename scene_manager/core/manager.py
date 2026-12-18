@@ -20,6 +20,45 @@ from .undo import undo_step
 _instance = None
 
 
+class AmbiguousName(KeyError):
+    """A bare name matches setups or folders in more than one place (re-test 2026-12-18, #4)."""
+
+    def __init__(self, key, paths):
+        self.paths = list(paths)
+        super().__init__(key)
+        self.msg = "%r is in %d places: %s. Use the full path, e.g. %r" % (
+            key, len(self.paths), ", ".join(self.paths), self.paths[0])
+
+    def __str__(self):
+        return self.msg
+
+
+class _SceneChecks:
+    """What validate.check needs from the scene and the setup data (custom tokens, files, layers)."""
+
+    def __init__(self, mgr):
+        self.mgr = mgr
+
+    def custom_tokens(self):
+        names = set()
+        for it in list(self.mgr.items) + [{"modules": {"output_builder": {"values": self.mgr.baseline.get("output_builder") or {}}}}]:
+            vals = ((it.get("modules") or {}).get("output_builder") or {}).get("values") or {}
+            custom = vals.get("custom")
+            if isinstance(custom, dict):
+                names.update(str(k).strip().strip("{}") for k in custom)
+        return sorted(n for n in names if n)
+
+    def missing_file(self, path):
+        from ..env.renderers import missing_file
+        return missing_file(path)
+
+    def layer_exists(self, name):
+        try:
+            return rt.LayerManager.getLayerFromName(name) is not None
+        except Exception:
+            return True  # cannot tell: leave it to activation, which reports missing layers
+
+
 def _scene_redraw(on):
     """disableSceneRedraw()/enableSceneRedraw() (MAXScript). Returns True when the call went through."""
     try:
@@ -215,19 +254,36 @@ class SetupManager:
             if i["id"] == key:
                 return i
         k = str(key).strip().lower()
-        for i in self.items:
-            if self.path(i).lower() == k:
-                return i
-        for i in self.items:
-            if i["name"].lower() == k:
-                return i
-        return None
+        if "/" in k:  # a path "Street / Dusk"; "Street/Dusk" works too
+            kp = validate.PATH_SEPARATOR.join(p.strip() for p in k.split("/"))
+            for i in self.items:
+                if self.path(i).lower() in (k, kp):
+                    return i
+        hits = [i for i in self.items if i["name"].lower() == k]
+        if len(hits) > 1:
+            # Two setups (or a setup and a folder) share this name in different folders. Picking the
+            # first one silently activated, rendered or overwrote the wrong setup.
+            raise AmbiguousName(str(key).strip(), [self.path(i) for i in hits])
+        return hits[0] if hits else None
 
     def require(self, key):
         i = self.get(key)
         if i is None:
             raise KeyError("No setup or folder %r" % key)
         return i
+
+    def find_child(self, parent_id, name):
+        """The item called `name` directly inside folder parent_id (None = top level), or None."""
+        k = str(name).strip().lower()
+        for i in self.children(parent_id):
+            if i["name"].lower() == k:
+                return i
+        return None
+
+    def same_name_elsewhere(self, item):
+        """Paths of other items with this item's name (in other folders): shown as a warning."""
+        k = item["name"].lower()
+        return [self.path(i) for i in self.items if i is not item and i["name"].lower() == k]
 
     def unique_name(self, base, parent=None, exclude=None):
         names = {i["name"].lower() for i in self.children(parent) if i is not exclude}
@@ -321,7 +377,7 @@ class SetupManager:
             p = self.require(parent)  # id, name or path
             parent = p["id"] if p["type"] == "folder" else p.get("parent")
         item["parent"] = parent or None
-        item["name"] = self.unique_name(item["name"], parent, exclude=item)
+        item["name"] = self.unique_name(validate.check_name(item["name"], item["type"]), parent, exclude=item)
         if after is not None and after in self.items:
             self.items.insert(self.items.index(after) + 1, item)
         else:
@@ -390,7 +446,7 @@ class SetupManager:
             raise KeyError("Unknown module %r" % module_key)
         item = self.require(key)
         own = (item["modules"].get(module_key) or {}).get("values") or {}
-        values = validate.check(registry.get(module_key), values, own)  # raises before anything changes
+        values = validate.check(registry.get(module_key), values, own, scene=_SceneChecks(self))  # raises before anything changes
         entry = item["modules"].setdefault(module_key, {"enabled": None, "values": {}})
         if not self.module_state(item, module_key)["enabled"]:
             entry["enabled"] = True
@@ -420,8 +476,12 @@ class SetupManager:
     def update_item(self, key, **fields):
         """name, description, tags, color, thumbnail, notes"""
         item = self.require(key)
-        if "name" in fields and fields["name"]:
-            fields["name"] = self.unique_name(fields["name"].strip(), item.get("parent"), exclude=item)
+        if "name" in fields:
+            if fields["name"] is None:
+                fields.pop("name")
+            else:  # "" and "   " are refused, not stored (re-test 2026-12-18, #3)
+                fields["name"] = self.unique_name(validate.check_name(fields["name"], item["type"]),
+                                                  item.get("parent"), exclude=item)
         item.update({k: v for k, v in fields.items() if k in
                      ("name", "description", "tags", "color", "thumbnail", "notes")})
         self.commit()
@@ -695,12 +755,42 @@ class SetupManager:
             json.dump({"tool": "scene_manager", "schema": storage.SCHEMA, "setups": out}, f, indent=2)
         return len(out)
 
+    def ensure_folder_path(self, path_text, parent=None):
+        """Id of folder "A / B / C" below `parent`, creating the folders that are missing."""
+        for part in [p.strip() for p in str(path_text or "").split(validate.PATH_SEPARATOR.strip())]:
+            if not part:
+                continue
+            try:
+                part = validate.check_name(part, "folder")
+            except ValueError:
+                part = "Imported"
+            hit = self.find_child(parent, part)
+            if hit is None or hit["type"] != "folder":
+                hit = self._insert(storage.new_item("folder", part), parent)
+                self._index = None
+            parent = hit["id"]
+        return parent
+
     def import_items(self, path, parent=None):
+        """Add the setups of a preset file. The folders they were in come along (re-test 2026-12-18:
+        import used to drop every setup at the top level); they go below `parent` when given."""
         with open(path, "r", encoding="utf-8") as f:
             payload = json.load(f)
+        if not isinstance(payload, dict) or not isinstance(payload.get("setups"), list):
+            raise ValueError("%s is not a Scene Manager preset file (no setups list)" % path)
+        if parent:
+            p = self.require(parent)
+            parent = p["id"] if p["type"] == "folder" else p.get("parent")
         added = []
         for s in payload.get("setups", []):
-            it = storage.new_item("setup", s.get("name", "Imported"))
+            if not isinstance(s, dict):
+                continue
+            name = s.get("name")
+            try:
+                name = validate.check_name(name if isinstance(name, str) else "", "setup")
+            except ValueError:
+                name = "Imported"
+            it = storage.new_item("setup", name)
             for f_ in ("description", "tags", "color", "thumbnail", "notes"):
                 if s.get(f_) is not None:
                     it[f_] = s[f_]
@@ -708,8 +798,9 @@ class SetupManager:
             if any(not isinstance(v, dict) or "values" not in v for v in mods.values()):
                 mods = {k: {"enabled": True, "values": v} for k, v in mods.items()}  # v1 presets
             it["modules"] = mods
-            self._insert(it, parent)
+            self._insert(it, self.ensure_folder_path(s.get("folder"), parent) if isinstance(s.get("folder"), str) else parent)
             added.append(it)
+        self._index = None
         self.commit()
         return added
 

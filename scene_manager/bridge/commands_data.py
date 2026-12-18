@@ -47,5 +47,22 @@ def import_xref_setups(index=None):
     return {"imported": out}
 
 
+def export_setups(names, path):
+    """Write setups (a folder exports every setup inside it) to a preset .json file, with inherited values
+    baked in and the folder each one was in, so a team can share them."""
+    n = get_manager().export_items(names, path)
+    log("Exported %d setups to %s" % (n, path))
+    return {"exported": n, "path": path}
+
+
+def import_setups(path, folder=None):
+    """Add the setups of a preset .json file. Their folders are recreated (below `folder` when given);
+    a name already used there gets a number."""
+    mgr = get_manager()
+    added = mgr.import_items(path, parent=folder)
+    log("Imported %d setups from %s" % (len(added), path))
+    return {"imported": [mgr.path(i) for i in added]}
+
+
 COMMANDS = {f.__name__: f for f in (data_status, restore_data_backup, unlock_data, import_setups_from_max,
-                                    list_xref_setups, import_xref_setups)}
+                                    list_xref_setups, import_xref_setups, export_setups, import_setups)}

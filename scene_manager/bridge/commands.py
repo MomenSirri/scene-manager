@@ -125,8 +125,8 @@ def apply_setup(name):
     mgr = get_manager()
     item = mgr.require(name)
     errors = mgr.apply(item["id"], undo="Claude: activate %s" % item["name"])
-    log("Activated %s" % name)
-    return {"applied": name, "errors": errors, "ms": mgr.last_apply_ms}
+    log("Activated %s" % mgr.path(item))
+    return {"applied": mgr.path(item), "errors": errors, "ms": mgr.last_apply_ms}
 
 
 def capture_setup(name, modules=None, folder=None, thumbnail=True):
@@ -139,12 +139,22 @@ def capture_setup(name, modules=None, folder=None, thumbnail=True):
             thumb = thumbnails.capture_viewport()
         except Exception:
             thumb = None
-    s = mgr.get(name)
+    parent = None
+    if folder:
+        # Look for the setup inside that folder only. Looking it up by bare name silently re-captured a
+        # setup of the same name in another folder (re-test 2026-12-18, #4).
+        f = mgr.get(folder)
+        if f is not None and f["type"] != "folder":
+            raise ValueError("%r is a setup, not a folder" % mgr.path(f))
+        parent = f["id"] if f is not None else mgr.ensure_folder_path(folder)  # "Street / Dusk" makes both
+        s = mgr.find_child(parent, name)
+        if s is not None and s["type"] != "setup":
+            raise ValueError("%r is a folder, not a setup" % mgr.path(s))
+    else:
+        s = mgr.get(name)  # raises when the name is in several folders
+        if s is not None and s["type"] != "setup":
+            raise ValueError("%r is a folder, not a setup; pass folder= to create a setup inside it" % mgr.path(s))
     if s is None:
-        parent = None
-        if folder:
-            f = mgr.get(folder) or mgr.add_folder(folder)
-            parent = f["id"]
         s = mgr.add_setup(name, parent=parent, keys=modules, thumbnail=thumb)
         log("Created setup %s" % mgr.path(s))
         return {"created": mgr.path(s)}

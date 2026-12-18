@@ -124,7 +124,9 @@ def sanitize(data):
             continue
         name = it.get("name")
         if not isinstance(name, str) or not name.strip():
-            it["name"] = str(name) if name not in (None, "") else "Setup %d" % (n + 1)
+            # a blank name ("   ") made a setup nobody could address (re-test 2026-12-18, #3)
+            it["name"] = str(name).strip() if name is not None and str(name).strip() else "%s %d" % (
+                "Folder" if it.get("type") == "folder" else "Setup", n + 1)
             issues.append("entry %d had no name; named it %r" % (n + 1, it["name"]))
         if it.get("type") not in ("setup", "folder"):
             issues.append("%r had type %r; treated as a setup" % (it["name"], it.get("type")))
