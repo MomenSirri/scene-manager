@@ -275,6 +275,25 @@ check(transfer.xref_sources() == [{"index": 1, "file": "C:/x/other.max", "setups
 transfer.import_xref(mgr, 1)
 check(mgr.get("XRef - other") is not None, "import_xref_setups -> folder 'XRef - other'")
 
+# first Save of an untitled scene: the name comes from the save in progress, not maxFileName (live test 2026-12-18)
+src = fresh()
+src.add_setup("Only", capture=False)
+rt.maxFileName = ""
+rt.callbacks = types.SimpleNamespace(notificationParam=lambda: [1, "F:/x/ds_source.max"])
+transfer.on_pre_save()
+untitled_raw = transfer.data_nodes()[0].sm_json
+del rt.callbacks
+mgr = fresh()
+transfer.on_pre_merge()
+rt.fake_node(transfer.PREFIX + "cafe", untitled_raw)
+transfer.on_post_merge()
+check(mgr.get("Merged - ds_source") is not None, "untitled first save -> folder named after the saved file")
+p2 = os.path.join(HOME, "renamed_copy.max")
+open(p2, "w").write("x")
+rt.fake_files[p2] = {transfer.PREFIX + "cafe": untitled_raw}
+transfer.import_max_file(mgr, p2)
+check(mgr.get("Imported - renamed_copy") is not None, "import folder named after the file imported")
+
 # deleting every setup removes the helper so it cannot come back with a later merge
 mgr = fresh(good_raw)
 transfer.on_pre_save()

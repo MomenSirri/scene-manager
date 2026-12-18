@@ -93,8 +93,9 @@ def own_mirror_raw():
     return best
 
 
-def write_mirror(data):
-    """Write `data` to this scene's data node (created on first use). No node for a scene with no setups."""
+def write_mirror(data, path=None):
+    """Write `data` to this scene's data node (created on first use). No node for a scene with no setups.
+    path: the file being saved (a first Save of an untitled scene has no maxFileName yet)."""
     nodes_ = data_nodes()
     if storage.STATUS.get("read_only"):
         return None  # data from a newer tool: leave its copy as it is
@@ -104,7 +105,8 @@ def write_mirror(data):
                 for n in nodes_:
                     rt.delete(n)
         return None
-    payload = dict(data, saved={"file": str(rt.maxFileName) or "untitled",
+    fname = os.path.basename(str(path)) if path else str(rt.maxFileName)
+    payload = dict(data, saved={"file": fname or "untitled",
                                 "time": datetime.datetime.now().isoformat(timespec="seconds")})
     text = storage.dumps(payload)
     name = PREFIX + str(data.get("uid") or "scene")[:8]
@@ -124,10 +126,28 @@ def write_mirror(data):
     return node
 
 
+def _saving_path():
+    """File name of the save in progress, from #filePreSave's notification parameter (a string, or an
+    array whose last string is the path, depending on the 3ds Max version). None if not available."""
+    try:
+        p = rt.callbacks.notificationParam()
+    except Exception:
+        return None
+    if p is None:
+        return None
+    if isinstance(p, str):
+        return p or None
+    try:
+        strs = [str(x) for x in p if isinstance(x, str) and x]
+        return strs[-1] if strs else None
+    except TypeError:
+        return None
+
+
 def on_pre_save():
     try:
         from .manager import get_manager
-        write_mirror(get_manager().data)
+        write_mirror(get_manager().data, _saving_path())
     except Exception as e:
         print("Scene Manager: the copy for Merge/XRef was not written: %s" % e)
 
@@ -162,7 +182,7 @@ def on_post_merge():
         print("Scene Manager: setups of the merged file were not imported: %s" % e)
 
 
-def import_nodes(mgr, nodes_, label, delete=True):
+def import_nodes(mgr, nodes_, label, delete=True, source=None):
     """Add the setups stored on data nodes under 'label - <source file>' folders. Returns a summary list."""
     done = []
     for n in nodes_:
@@ -174,12 +194,15 @@ def import_nodes(mgr, nodes_, label, delete=True):
             print("Scene Manager: setups on %s could not be read; kept a copy at %s" % (n.name, path))
             data = None
         if data is not None:
-            src = os.path.splitext(str(info.get("file") or "file"))[0]
+            name = source or info.get("file")
+            if not source and name in (None, "", "untitled"):
+                name = "file"
+            src = os.path.splitext(os.path.basename(str(name)))[0]
             folder = mgr.import_data(data, "%s - %s" % (label, src))
             count = sum(1 for i in data["items"] if i.get("type") == "setup")
             if folder is not None:
-                done.append({"source": info.get("file"), "folder": mgr.path(folder), "setups": count})
-                print("Scene Manager: %d setups from %s added under '%s'" % (count, info.get("file"), folder["name"]))
+                done.append({"source": name, "folder": mgr.path(folder), "setups": count})
+                print("Scene Manager: %d setups from %s added under '%s'" % (count, name, folder["name"]))
         if delete:
             with pymxs.undo(False):
                 rt.delete(n)
@@ -205,7 +228,7 @@ def import_max_file(mgr, path):
     finally:
         _quiet = False
     incoming = [n for n in data_nodes() if _handle(n) not in before]
-    return import_nodes(mgr, incoming, "Imported")
+    return import_nodes(mgr, incoming, "Imported", source=os.path.basename(path))
 
 
 # ---- xref scenes -----------------------------------------------------------------------------------------
@@ -247,8 +270,9 @@ def import_xref(mgr, index=None):
     for i in range(1, int(rt.xrefs.getXRefFileCount()) + 1):
         if index is not None and i != int(index):
             continue
-        nodes_ = _xref_data_nodes(rt.xrefs.getXRefFile(i))
-        done.extend(import_nodes(mgr, nodes_, "XRef", delete=False))
+        x = rt.xrefs.getXRefFile(i)
+        nodes_ = _xref_data_nodes(x)
+        done.extend(import_nodes(mgr, nodes_, "XRef", delete=False, source=str(x.filename)))
     if not done:
         raise ValueError("No setups found in the XRef Scene%s. The xref'd file must be saved once with this "
                          "version of the tool." % ("" if index is None else " %s" % index))
