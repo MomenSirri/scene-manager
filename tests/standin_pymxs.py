@@ -124,6 +124,7 @@ class Runtime:
         self.Bitmaptexture = Cls("Bitmaptexture", "textureMap", {"name": "Bitmap", "filename": "",
                                                                  "coords": Coords, "output": Output})
         self.Checker = Cls("Checker", "textureMap", {"name": "Checker"})
+        self.VRayAerialPerspective = Cls("VRayAerialPerspective", "atmospheric", {"name": "VRayAerialPerspective"})
         self.renderers = types.SimpleNamespace(current=None)
         self.set_renderer(renderer)
 
@@ -210,6 +211,10 @@ class Runtime:
 
     def setActive(self, a, v):
         a.active = v
+
+    def addAtmospheric(self, a):
+        a.active = True
+        self.atmos.append(a)
 
     # MAXScript ------------------------------------------------------------
     def execute(self, code):

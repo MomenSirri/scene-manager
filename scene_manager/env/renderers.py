@@ -394,4 +394,6 @@ def create_sun(name="SM Sun"):
         raise RuntimeError("Could not create %s." % names[0])
     n.name = name
     n.pos = rt.Point3(0, -10000, 10000)
+    if not (rt.isProperty(n, rt.Name("target")) and n.target is not None):
+        n.dir = rt.Point3(0, -0.7071068, 0.7071068)   # free sun: face the origin (light runs along local -Z)
     return n

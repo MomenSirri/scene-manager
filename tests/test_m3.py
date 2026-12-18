@@ -243,6 +243,14 @@ def test_atmosphere_and_viewport():
         check(False, "atmosphere: missing should raise")
     except RuntimeError as e:
         check("Gone" in str(e), "atmosphere: missing effect reported")
+    acts = dict(a.actions())
+    check("Add Aerial Perspective" in acts and "Add Environment Fog" not in acts,
+          "atmosphere: add actions follow the classes that exist %s" % list(acts))
+    v = acts["Add Aerial Perspective"]({"effects": {"Fog": False, "Aerial": True}})
+    v = acts["Add Aerial Perspective"](v)
+    check(v["effects"] == {"Fog": False, "Aerial": True, "Aerial Perspective": True, "Aerial Perspective 2": True},
+          "atmosphere: added effects are ticked with unique names %s" % v)
+    check(a.capture()["effects"].get("Aerial Perspective 2") is True, "atmosphere: added effect is active in the scene")
     v = registry.get("viewport_bg")
     for mode, extra in (("solid", {}), ("gradient", {}), ("image", {"image": "D:/ref/plan.jpg"}), ("environment", {})):
         v.apply(dict(mode=mode, **extra), {})
