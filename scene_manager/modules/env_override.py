@@ -35,6 +35,10 @@ class EnvOverrideModule(Module):
         return out
 
     def apply(self, values, context):
+        if not renderers.supports_env_overrides():
+            # Arnold / Scanline / ART have no such slots. The values come from a V-Ray or Corona setup or
+            # from a baseline captured on one: nothing to do here, and no error on every activation.
+            return
         for pre, setter in (("gi", renderers.set_gi), ("refl", renderers.set_reflection)):
             if values.get(pre + "_on") and values.get(pre + "_hdri"):
                 m = renderers.make_hdri("hdri:" + pre, values[pre + "_hdri"], values.get(pre + "_rotation") or 0.0,
@@ -42,6 +46,11 @@ class EnvOverrideModule(Module):
                 setter(m)
             elif values.get(pre + "_on") is False:
                 setter(None)
+
+    def differs(self, values, scene):
+        if not renderers.supports_env_overrides():
+            return set()   # nothing to compare on a renderer without overrides
+        return super().differs(values, scene)
 
     def summary(self, values):
         parts = [n for n, k in (("GI", "gi_on"), ("refl", "refl_on")) if values.get(k)]
