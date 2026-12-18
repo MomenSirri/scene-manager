@@ -88,6 +88,9 @@ class ElementMgr:
     def SetRenderElementFilename(self, i, p):
         self.files[i] = p
 
+    def GetRenderElementFilename(self, i):
+        return self.files.get(i, "")
+
     def GetElementsActive(self):
         return self.active
 
@@ -201,6 +204,8 @@ class Runtime:
         self.viewport.getCamera = lambda: self._cam
         self.viewport.setCamera = lambda c: setattr(self, "_cam", c)
         self.rendTimeType, self.rendNThFrame, self.rendPickupFrames = 1, 1, ""
+        self.anim_range, self.mxs_globals, self.quiet = (0, 100), {}, False
+        self.rendered = []  # one entry per "max quick render": the files it wrote
         self.LayerManager = _NS()
         self.LayerManager.count = 0
 
@@ -267,7 +272,55 @@ class Runtime:
             return 0
         if s.startswith("sliderTime ="):
             return None
+        if s.startswith("persistent global"):
+            return None
+        m = re.match(r"if classOf (\w+) == Point2", s)
+        if m:
+            v = self.mxs_globals.get(m.group(1))
+            return None if v is None else list(v)
+        if s.startswith("#((animationRange.start"):
+            return list(self.anim_range)
+        m = re.match(r"animationRange = interval (-?\d+)f (-?\d+)f", s)
+        if m:
+            self.anim_range = (int(m.group(1)), int(m.group(2)))
+            return None
+        m = re.match(r"SM_timelineUser = \[(-?\d+),(-?\d+)\]; SM_timelineSet = \[(-?\d+),(-?\d+)\]", s)
+        if m:
+            g = [int(x) for x in m.groups()]
+            self.mxs_globals.update(SM_timelineUser=(g[0], g[1]), SM_timelineSet=(g[2], g[3]))
+            return None
+        if s == "max quick render":
+            return self._quick_render()
+        if s == "SM_batchDialogs":
+            return list(self.mxs_globals.get("dialogs", []))
         return None  # other MAXScript: ignored by the stand-in
+
+    def GetQuietMode(self):
+        return self.quiet
+
+    def SetQuietMode(self, b):
+        self.quiet = bool(b)
+
+    def _quick_render(self):
+        """Writes every output file like Max would. Outside quiet mode an existing file raises,
+        standing in for the modal "File Exists" dialog that stopped the batch."""
+        import os
+        r = self.renderers.current
+        files = []
+        if self.rendSaveFile and self.rendOutputFilename:
+            files.append(self.rendOutputFilename)
+        if self._elmgr.active:
+            files += [self._elmgr.files[i] for i, el in enumerate(self._elmgr.els)
+                      if el.enabled and self._elmgr.files.get(i)]
+        if getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
+            files.append(r.output_rawFileName)
+        for f in files:
+            if os.path.exists(f) and not self.quiet:
+                raise RuntimeError("File Exists dialog: " + f)
+            os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+            open(f, "w").write("img")
+        self.rendered.append(files)
+        return True
 
     def setSaveRequired(self, b):
         self._save_required = b
