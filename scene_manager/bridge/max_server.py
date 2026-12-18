@@ -8,15 +8,21 @@ Qt signals run on the Max main thread, so pymxs calls are safe here.
 """
 import hmac
 import json
+import re
 import secrets
 import traceback
 
 from PySide6 import QtCore, QtNetwork
 
 from .. import config
-from . import commands
+from . import commands, validation
 
 _server = None
+
+# While a batch renders, Max still answers sockets (it pumps messages during a render), so a click in
+# the app could activate another setup in the middle of a frame. Only reads get through then.
+_READ_ONLY = re.compile(r"^(ping|ui_(state|item|schema|thumbnail|queue|batch_\w+)|lib_(roots|list|thumbs)|"
+                        r"scene_info|list_setups|get_setup|\w+_info|render_props|inspect_node)$")
 
 
 class BridgeServer(QtCore.QObject):
@@ -109,7 +115,12 @@ class BridgeServer(QtCore.QObject):
             fn = commands.COMMANDS.get(req.get("cmd"))
             if fn is None:
                 return {"ok": False, "error": "unknown command %r" % req.get("cmd"), "id": rid}
-            return {"ok": True, "result": fn(**(req.get("args") or {})), "id": rid}
+            from ..render import batch
+            if batch.busy() and not _READ_ONLY.match(str(req.get("cmd"))):
+                return {"ok": False, "error": "3ds Max is batch rendering; cancel the batch or wait for it to finish",
+                        "id": rid}
+            args = validation.check_call(req.get("cmd"), fn, req.get("args"))
+            return {"ok": True, "result": fn(**args), "id": rid}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "traceback": traceback.format_exc(),
                     "id": rid}

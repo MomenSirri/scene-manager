@@ -120,8 +120,11 @@ def get_setup(name):
 
 
 def apply_setup(name):
+    """Activate a setup. One undo step, like a click in the app: Ctrl+Z in 3ds Max takes back the
+    activation (cameras, lights, layers, objects; render settings are not undoable in Max)."""
     mgr = get_manager()
-    errors = mgr.apply(name)
+    item = mgr.require(name)
+    errors = mgr.apply(item["id"], undo="Claude: activate %s" % item["name"])
     log("Activated %s" % name)
     return {"applied": name, "errors": errors, "ms": mgr.last_apply_ms}
 

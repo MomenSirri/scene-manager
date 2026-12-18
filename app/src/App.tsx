@@ -119,14 +119,35 @@ export function App() {
     const it = state?.items.find((i) => i.id === id);
     if (it && window.confirm(`Delete '${it.name}'${it.type === "folder" ? " and everything inside it" : ""}?`)) run("ui_delete", { id }).catch(() => {});
   };
+  // Batch render runs as a job inside 3ds Max: start it, then poll its progress; Cancel stops after the current setup.
+  const [job, setJob] = useState<any>(null);
   const render = async (ids: string[]) => {
     if (!ids.length) return;
-    setBusy("Rendering… 3ds Max is busy until it finishes.");
     try {
-      const res = await run("ui_render", { ids });
-      flash(res.map((r: any) => `${r.setup}: ${r.status}`).join("  ·  "));
-    } catch { /* shown by run */ } finally { setBusy(""); }
+      const checks: any[] = await run("ui_batch_preflight", { ids });
+      const flagged = checks.filter((c) => c.issues.length);
+      if (flagged.length && !window.confirm(`Checks found issues in ${flagged.length} of ${checks.length} setups:\n\n` +
+        flagged.slice(0, 6).map((c) => `${c.path}: ${c.issues.join(", ")}`).join("\n") +
+        (flagged.length > 6 ? `\n…and ${flagged.length - 6} more` : "") + "\n\nRender anyway?")) return;
+      setJob(await run("ui_batch_start", { ids }));
+    } catch { /* shown by run */ }
   };
+  const cancelRender = (now = false) => run("ui_batch_cancel", { now }).then(setJob).catch(() => {});
+  useEffect(() => {
+    if (job?.state !== "running") return;
+    const t = window.setInterval(() => call("ui_batch_status").then((st) => {
+      setJob(st);
+      if (st.state !== "running") {
+        const bad = st.results.filter((r: any) => !r.status.startsWith("ok"));
+        flash(`Batch ${st.state}: ${st.results.length - bad.length}/${st.total} rendered in ${Math.round(st.elapsed)} s` +
+          (bad.length ? "  ·  " + bad.map((r: any) => `${r.setup}: ${r.status}`).join("  ·  ") : ""));
+      }
+    }).catch(() => {}), 1000);
+    return () => window.clearInterval(t);
+  }, [job?.state, flash]);
+  useEffect(() => {
+    setBusy(job?.state === "running" ? `Rendering ${Math.min(job.done + 1, job.total)}/${job.total}: ${job.current || "…"}${job.cancel ? "  ·  stopping after this setup" : ""}` : "");
+  }, [job]);
 
   const itemMenu = (id: string | null, x: number, y: number) => {
     const it = state?.items.find((i) => i.id === id);
@@ -308,7 +329,15 @@ export function App() {
               {queue.map((q) => <div key={q.id} className="q-row"><span>{q.path}</span><span>{q.camera}</span><span>{q.size}</span><span>{q.frames}</span><span title={q.output}>{q.output || "not saved"}</span></div>)}
               {!queue.length && <p className="muted pad">Nothing queued.</p>}
             </div>
-            <div className="right"><button className="btn primary" disabled={!queue.length} onClick={() => render(queue.map((q) => q.id))}>Render {queue.length || ""} setup{queue.length === 1 ? "" : "s"}</button></div>
+            {job && job.results?.length > 0 && <div className="queue">
+              <div className="q-row q-head"><span>Last batch</span><span /><span /><span /><span>Result</span></div>
+              {job.results.map((r: any, i: number) => <div key={i} className="q-row"><span>{r.setup}</span><span /><span /><span /><span title={r.status}>{r.status}</span></div>)}
+            </div>}
+            <div className="right">
+              {job?.state === "running"
+                ? <button className="btn" onClick={() => cancelRender(job.cancel)} title={job.cancel ? "Also abort the frame that is rendering now" : "Stop after the setup that is rendering now"}>{job.cancel ? "Abort now" : "Cancel"}</button>
+                : <button className="btn primary" disabled={!queue.length} onClick={() => render(queue.map((q) => q.id))}>Render {queue.length || ""} setup{queue.length === 1 ? "" : "s"}</button>}
+            </div>
           </section>
         ) : (
           <section className="page">
@@ -324,6 +353,7 @@ export function App() {
       </div>
 
       <footer className="status">
+        {job?.state === "running" && <button className="btn" onClick={() => cancelRender(job.cancel)}>{job.cancel ? "Abort now" : "Cancel render"}</button>}
         <span className="grow ellipsis">{busy || message || state?.notice || (online && state ? `${active ? pathOf(active.id) : "No active setup"}   ·   ${state.renderer}${state.baseline ? "   ·   baseline" : ""}` : "")}</span>
         <span className={"conn" + (online ? " on" : "")}>{online ? "● Connected to 3ds Max" : "○ Waiting for 3ds Max"}</span>
       </footer>

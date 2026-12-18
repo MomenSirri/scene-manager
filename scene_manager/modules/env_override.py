@@ -1,8 +1,15 @@
 """GI and reflection environment overrides: light the scene or feed reflections with a different
-HDRI than the one the camera sees. V-Ray and Corona; Arnold has no such override."""
+HDRI than the one the camera sees. V-Ray and Corona; Arnold, Scanline and ART have no such override.
+
+On a renderer without overrides the values stay stored and nothing is applied (like a V-Ray settings
+card while Arnold renders). Before, the baseline's V-Ray state made every Arnold activation fail with
+"GI environment override is not available for arnold"."""
 from ..core.module_base import Module, Prop
 from ..core.registry import register
 from ..env import renderers
+
+def supported():
+    return renderers.supports_env_overrides()   # V-Ray, Corona
 
 
 def _read(texmap):
@@ -35,13 +42,25 @@ class EnvOverrideModule(Module):
         return out
 
     def apply(self, values, context):
+        if not supported():
+            return   # stored values apply when the setup renders with V-Ray or Corona
+        missing = []
         for pre, setter in (("gi", renderers.set_gi), ("refl", renderers.set_reflection)):
             if values.get(pre + "_on") and values.get(pre + "_hdri"):
                 m = renderers.make_hdri("hdri:" + pre, values[pre + "_hdri"], values.get(pre + "_rotation") or 0.0,
                                         1.0 if values.get(pre + "_intensity") is None else values[pre + "_intensity"])
                 setter(m)
+                if renderers.missing_file(values[pre + "_hdri"]):
+                    missing.append(values[pre + "_hdri"])
             elif values.get(pre + "_on") is False:
                 setter(None)
+        if missing:
+            raise RuntimeError("HDRI file not found: %s" % ", ".join(missing))
+
+    def differs(self, values, scene):
+        if not supported():
+            return set()
+        return super().differs(values, scene)
 
     def summary(self, values):
         parts = [n for n, k in (("GI", "gi_on"), ("refl", "refl_on")) if values.get(k)]

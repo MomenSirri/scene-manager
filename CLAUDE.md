@@ -12,6 +12,7 @@
 - Lights, layers, objects: use `set_lights`, `set_layers`, `set_object_rule` (they merge rows); `list_targets` lists selection sets, layers and lights. `set_module_values` replaces a whole table.
 - Objects targets: `set:Name`, `layer:Name`, `pattern:Tree_*`, `node:Name`. Prefer a selection set or pattern over many node rules.
 - Before comparing or batch rendering setups, suggest `capture_baseline` if `get_baseline` is empty (setups then look the same whichever was active before).
+- Setups missing or a load warning: `data_status`; `restore_data_backup` only after asking. Setups from another file: `import_setups_from_max`, `list_xref_setups` / `import_xref_setups`.
 - Missing cameras/lights after edits: `find_missing_nodes`, then `repair_node` (ask which node replaces it).
 - Notes and to-dos per setup: `set_notes`, `todo`.
 - Ask before `render_setups`, `delete_setup`, deleting nodes, or saving/overwriting the .max file.

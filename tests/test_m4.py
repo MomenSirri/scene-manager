@@ -67,7 +67,8 @@ ok(rt._layers.json == '{"layers":[1]}', "vfb layers roundtrip")
 tmp = tempfile.mkdtemp()
 f = os.path.join(tmp, "hq.rps"); open(f, "w").write("x")
 registry.get("render_preset").apply({"file": f, "keep_common": True}, {})
-ok(rt.renderPresets.loaded[-1][0] == "some" and rt.renderPresets.loaded[-1][2] == {2, 3, 4, 5}, "preset keeps Common")
+ok(rt.renderPresets.loaded[-1][0] == "some" and rt.renderPresets.loaded[-1][2] == {2, 3, 4, 32}, "preset keeps Common: %s" % (rt.renderPresets.loaded[-1],))
+ok(render_preset.category_names(f)[0] == (1, "Common"), "preset category names")
 render_preset.save(os.path.join(tmp, "sub", "a.rps"))
 ok(os.path.exists(os.path.join(tmp, "sub", "a.rps")), "preset save")
 
@@ -93,6 +94,32 @@ ok(set(lv["groups"]) == {"LS_Sun", "Rim"} and lv["base"] == {"Key": 10.0, "Fill"
 lv["groups"]["LS_Sun"]["mult"] = 0.5; lv["groups"]["Rim"]["on"] = False
 lm.apply(lv, {})
 ok(a.multiplier == 5.0 and b.multiplier == 2.0 and c.on is False, "lightmix apply")
+# a render preset load empties light-select lists (Max 2026); render_preset.load puts them back
+warn = render_preset.load(f, True)
+ok([n.name for n in rt._elmgr.els[1].lights] == ["Key", "Fill"] and warn == [], "preset keeps light-select lists: %s" % rt._elmgr.els[1].lights)
+render_preset.load(f, False)
+ok([n.name for n in rt._elmgr.els[1].lights] == ["Key", "Fill"], "LoadAll keeps light-select lists")
+rt.renderPresets._wipe_light_selects()   # as an old preset load left it
+try:
+    lm.apply(lv, {})
+    ok(False, "lightmix on an emptied light select reports it")
+except RuntimeError as e:
+    ok("holds no lights" in str(e), "lightmix on an emptied light select reports it: %s" % e)
+rt._elmgr.els[1].lights = [a, b]
+# a light select that only the preset brings has no lights: reported
+_orig = rt.renderPresets._wipe_light_selects
+def _wipe_and_add():
+    _orig()
+    rt.add_element("VRayLightSelect", "LS_FromPreset", lights=[None])
+rt.renderPresets._wipe_light_selects = _wipe_and_add
+try:
+    registry.get("render_preset").apply({"file": f, "keep_common": True}, {})
+    ok(False, "preset-only light select reported")
+except RuntimeError as e:
+    ok("LS_FromPreset" in str(e), "preset-only light select reported: %s" % e)
+rt.renderPresets._wipe_light_selects = _orig
+rt._elmgr.els.pop()
+ok([n.name for n in rt._elmgr.els[1].lights] == ["Key", "Fill"], "light select intact after preset warning")
 mm = lm.merge({"groups": {"LS_Sun": {"on": True, "mult": 1.0}}}, {"groups": {"LS_Sun": {"mult": 2.0}}})
 ok(mm["groups"]["LS_Sun"] == {"on": True, "mult": 2.0}, "lightmix row merge")
 
@@ -161,5 +188,32 @@ ok(not [m.key for m in registry.modules() if not m.available() and m.key in mgr2
 new = mgr2.add_setup("Fresh")
 ok(not mgr2.module_state(new, "render_vray")["enabled"] and mgr2.module_state(new, "render_corona")["enabled"], "new setup only captures current renderer card")
 ok(not mgr2.module_state(new, "lightmix")["enabled"], "optional modules not auto-captured")
+# stress test bug 4: with a baseline, a render preset must not be overwritten by the baseline
+registry.get("renderer").apply({"renderer": "vray"}, {})
+mgr3 = SetupManager()
+rt.renderers.current.twoLevel_threshold = 0.01
+rt.renderers.current.gi_on = True
+mgr3.capture_baseline()
+ok("render_preset" not in mgr3.baseline, "preset never in the baseline")
+pf = os.path.join(tmp, "hq.rps")
+p3 = mgr3.add_setup("Preset")
+for k in ("render_vray", "render_override", "render_elements", "env_override", "post"):
+    mgr3.set_enabled(p3["id"], k, False)
+mgr3.set_values(p3["id"], "render_preset", {"file": pf, "keep_common": True})
+rt.renderPresets.values = {"twoLevel_threshold": 0.002, "gi_on": False}
+errs = mgr3.apply(p3["id"])
+ok(not errs, "preset setup applies: %s" % errs)
+ok(rt.renderers.current.twoLevel_threshold == 0.002 and rt.renderers.current.gi_on is False,
+   "preset values survive the baseline: noise %s gi %s" % (rt.renderers.current.twoLevel_threshold, rt.renderers.current.gi_on))
+mgr3.set_enabled(p3["id"], "render_vray", True)   # enabling stores the whole card: it all wins over the preset
+mgr3.set_values(p3["id"], "render_vray", {"noise": 0.004})
+errs = mgr3.apply(p3["id"])
+ok(rt.renderers.current.twoLevel_threshold == 0.004, "the setup's own value wins over the preset: %s" % errs)
+rt.renderPresets.values = {}
+p4 = mgr3.add_setup("NoPreset")
+mgr3.set_enabled(p4["id"], "render_vray", False)
+errs = mgr3.apply(p4["id"])
+ok(rt.renderers.current.twoLevel_threshold == 0.01 and rt.renderers.current.gi_on is True,
+   "a setup without preset goes back to the baseline: %s" % errs)
 print("FAILS:", ok.fails)
 sys.exit(1 if ok.fails else 0)

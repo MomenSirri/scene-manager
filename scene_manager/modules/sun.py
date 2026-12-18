@@ -18,7 +18,15 @@ from ..core.registry import register
 
 INTENSITY_PROPS = ["intensity_multiplier", "intensity", "multiplier"]   # VRaySun, CoronaSun, generic
 SIZE_PROPS = ["size_multiplier", "sizeMultiplier", "size"]               # VRaySun, CoronaSun (check), generic
-SHADOW_PROPS = ["shadows", "castShadows", "cast_shadows"]                 # CHECK per renderer
+# A shadow switch that belongs to the light itself (generic suns). NOT "castShadows": on a VRaySun that name
+# is the node's object property (does the sun object cast shadows), which does nothing for the light.
+SHADOW_PROPS = ["shadows", "cast_shadows", "shadowsOn"]
+# VRaySun has no shadow switch (checked in Max 2026 + V-Ray 7). Its light include list does it: an empty
+# include list for "shadow casting" means no object casts a shadow from this sun, illumination is unchanged
+# (checked by rendering). The user's own list is kept in a user property and put back with shadows on.
+SHADOW_USER_PROP = "sm_sun_shadow_list"
+# Last resort for other suns (CoronaSun: CHECK IN MAX, Corona was not installed for the 2026-12-18 test).
+SHADOW_FALLBACK = ["castShadows"]
 POSITION_MODES = ["angles", "date_time"]
 MOVABLE_CONTROLLERS = ("prs", "lookat")
 USER_PROP = "sm_sun_position"   # date/time/location written on the sun node, so capture can read it back
@@ -40,6 +48,76 @@ def _prop(node, names):
         if rt.isProperty(node, rt.Name(n)):
             return n
     return None
+
+
+def _has(node, name):
+    try:
+        return bool(rt.isProperty(node, rt.Name(name)))
+    except Exception:
+        return False
+
+
+def _uses_include_list(sun):
+    return _prop(sun, SHADOW_PROPS) is None and _has(sun, "includeList") and _has(sun, "inclExclType")
+
+
+def _shadow_prop(sun):
+    p = _prop(sun, SHADOW_PROPS)
+    if p is None and not _uses_include_list(sun):
+        p = _prop(sun, SHADOW_FALLBACK)
+    return p
+
+
+def get_shadows(sun):
+    """True / False, or None when this sun has no way to switch shadows."""
+    p = _shadow_prop(sun)
+    if p:
+        return bool(rt.getProperty(sun, p))
+    if _uses_include_list(sun):
+        inc = rt.getProperty(sun, rt.Name("includeList"))
+        off = inc is not None and len(list(inc)) == 0 and int(rt.getProperty(sun, rt.Name("inclExclType"))) in (2, 3)
+        return not off
+    return None
+
+
+def set_shadows(sun, on):
+    p = _shadow_prop(sun)
+    if p:
+        rt.setProperty(sun, p, bool(on))
+        return
+    if not _uses_include_list(sun):
+        raise RuntimeError("%s (%s) has no shadow switch" % (sun.name, rt.classOf(sun)))
+    if get_shadows(sun) == bool(on):
+        return
+    if not on:
+        inc = rt.getProperty(sun, rt.Name("includeList"))
+        mode = "include" if inc is not None else "exclude"
+        lst = inc if inc is not None else rt.getProperty(sun, rt.Name("excludeList"))
+        keep = {"mode": mode, "type": int(rt.getProperty(sun, rt.Name("inclExclType"))),
+                "nodes": [int(n.inode.handle) for n in (lst or []) if n is not None]}
+        rt.setUserProp(sun, SHADOW_USER_PROP, json.dumps(keep).replace('"', "'"))
+        rt.setProperty(sun, rt.Name("includeList"), [])
+        rt.setProperty(sun, rt.Name("inclExclType"), 2)   # 2 = shadow casting only: light still reaches everything
+        return
+    keep = None
+    try:
+        raw = rt.getUserProp(sun, SHADOW_USER_PROP)
+        if raw and str(raw) != "undefined":
+            keep = json.loads(str(raw).replace("'", '"'))
+    except Exception:
+        keep = None
+    if keep:
+        found = [rt.maxOps.getNodeByHandle(h) for h in keep.get("nodes", [])]
+        lst = [n for n in found if n is not None]
+        rt.setProperty(sun, rt.Name(keep["mode"] + "List"), lst)
+        rt.setProperty(sun, rt.Name("inclExclType"), int(keep.get("type", 3)))
+    else:
+        rt.setProperty(sun, rt.Name("excludeList"), [])   # Max default: exclude nothing, both
+        rt.setProperty(sun, rt.Name("inclExclType"), 3)
+    try:
+        rt.setUserProp(sun, SHADOW_USER_PROP, "")
+    except Exception:
+        pass
 
 
 def read_location(sun):
@@ -140,7 +218,7 @@ class SunModule(Module):
         if sun is None:
             return {"light": None}
         az, el, _ = get_direction(sun)
-        ip, sp, shp = _prop(sun, INTENSITY_PROPS), _prop(sun, SIZE_PROPS), _prop(sun, SHADOW_PROPS)
+        ip, sp = _prop(sun, INTENSITY_PROPS), _prop(sun, SIZE_PROPS)
         out = {
             "light": nodes.ref(sun),
             "on": bool(sun.on) if rt.isProperty(sun, rt.Name("on")) else True,
@@ -148,7 +226,7 @@ class SunModule(Module):
             "elevation": el,
             "intensity": round(float(rt.getProperty(sun, ip)), 4) if ip else None,
             "size": round(float(rt.getProperty(sun, sp)), 4) if sp else None,
-            "shadows": bool(rt.getProperty(sun, shp)) if shp else None,
+            "shadows": get_shadows(sun),
             "position": "angles",
         }
         loc = read_location(sun)
@@ -188,9 +266,11 @@ class SunModule(Module):
             p = _prop(sun, names)
             if p and values.get(key) is not None:
                 rt.setProperty(sun, p, float(values[key]))
-        p = _prop(sun, SHADOW_PROPS)
-        if p and values.get("shadows") is not None:
-            rt.setProperty(sun, p, bool(values["shadows"]))
+        if values.get("shadows") is not None:
+            if get_shadows(sun) is not None:
+                set_shadows(sun, values["shadows"])
+            elif values["shadows"] is False:
+                raise RuntimeError("shadows cannot be switched off on %s (%s)" % (sun.name, rt.classOf(sun)))
 
     def summary(self, values):
         if values.get("light") is None and "light" in values:

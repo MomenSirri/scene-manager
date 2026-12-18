@@ -31,9 +31,11 @@ The panel opens floating. Drag its title bar onto a side of 3ds Max to dock it; 
 | Team presets | Right-click > Export / Import presets. Set the team folder under ⚙ |
 
 Output path tokens: `{scene} {folder} {setup} {camera} {renderer} {width} {height} {date} {time} {user} {project}`
+(`{project}` at the start of the path is the 3ds Max project folder, e.g. `{project}/renders/{setup}.exr`; anywhere
+else it is that folder's name. `{camera}` is the setup's camera, else the camera the viewport shows.)
 Example: `D:/renders/{scene}/{folder}/{setup}_{camera}_{date}.exr`
 
-Setups live in a custom attribute on the scene root, so they save with the .max. **Merge and Xref do not carry them**: export the setups from the source scene and import them in the target (nodes are matched by name).
+Setups live in a custom attribute on the scene root, so they save with the .max. At each save a copy also goes on a hidden helper `SceneManager_Data_<id>`, so **File > Merge brings the setups along** (folder "Merged - <file>") and XRef Scenes can be imported (`import_xref_setups`). Unreadable or damaged data is never wiped: see [docs/data_safety.md](docs/data_safety.md).
 
 ## Claude Code bridge
 The bridge starts with 3ds Max (turn it off in `~/.scene_manager/config.json` → `"bridge_autostart": false`, or with the **Claude bridge** toggle). It listens on 127.0.0.1:8765 only and needs a random token from `~/.scene_manager/bridge.json`.

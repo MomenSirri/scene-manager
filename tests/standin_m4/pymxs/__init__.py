@@ -88,6 +88,9 @@ class ElementMgr:
     def SetRenderElementFilename(self, i, p):
         self.files[i] = p
 
+    def GetRenderElementFilename(self, i):
+        return self.files.get(i, "")
+
     def GetElementsActive(self):
         return self.active
 
@@ -108,17 +111,46 @@ class LayerMgr:
 
 
 class Presets:
-    def __init__(self):
+    """As in Max 2026: LoadCategories returns a BitArray of indices (here a set), MapIndexToCategory the
+    name; loading a preset rebuilds the render elements and empties light-select lists (#(undefined, ...))."""
+    CATS = {1: "Common", 2: "Email Notifications", 3: "Scripts", 4: "Assign Renderer", 32: "V-Ray"}
+
+    def __init__(self, rt=None):
         self.loaded = []
+        self.rt = rt
+        self.values = {}   # renderer props a test preset sets on load
+
+    def _set_values(self):
+        for k, v in self.values.items():
+            setattr(self.rt.renderers.current, k, v)
+
+    def _wipe_light_selects(self):
+        if self.rt is None:
+            return
+        mgr = self.rt._elmgr
+        new = []
+        for el in mgr.els:
+            props = dict(el._props)
+            if "lightselect" in el._cls.name.lower() and "lights" in props:
+                props["lights"] = [None] * len(props["lights"] or [])
+            new.append(MaxObj(el._cls, props))
+        mgr.els = new
 
     def LoadAll(self, i, f):
         self.loaded.append(("all", f))
+        self._set_values()
+        self._wipe_light_selects()
 
     def LoadCategories(self, f):
-        return ["Common", "V-Ray", "GI", "Settings", "Render Elements"]
+        return set(self.CATS)
 
-    def Load(self, i, f, bits):
+    def MapIndexToCategory(self, f, i):
+        return self.CATS.get(i)
+
+    def Load(self, i, f, bits, loadNodes=None):
         self.loaded.append(("some", f, bits))
+        self._set_values()
+        self._wipe_light_selects()
 
     def SaveAll(self, i, f):
         open(f, "w").write("rps")
@@ -176,7 +208,7 @@ class Runtime:
         self.maxOps.GetCurRenderElementMgr = lambda: self._elmgr
         self.maxOps.getNodeByHandle = lambda h: next((n for n in self._nodes if n.inode.handle == h), None)
         self._layers = LayerMgr()
-        self.renderPresets = Presets()
+        self.renderPresets = Presets(self)
         self._nodes = []
         self.lights = []
         self.cameras = []
@@ -201,6 +233,8 @@ class Runtime:
         self.viewport.getCamera = lambda: self._cam
         self.viewport.setCamera = lambda c: setattr(self, "_cam", c)
         self.rendTimeType, self.rendNThFrame, self.rendPickupFrames = 1, 1, ""
+        self.anim_range, self.mxs_globals, self.quiet = (0, 100), {}, False
+        self.rendered = []  # one entry per "max quick render": the files it wrote
         self.LayerManager = _NS()
         self.LayerManager.count = 0
 
@@ -250,6 +284,17 @@ class Runtime:
     def getPropNames(self, obj):
         return [Name(k) for k in obj._props if k != "name"]
 
+    def isValidNode(self, n):
+        return isinstance(n, Node)
+
+    def SM_presetCategories(self, f, skip):
+        out = {i for i in self.renderPresets.LoadCategories(f)
+               if (self.renderPresets.MapIndexToCategory(f, i) or "").lower() != skip}
+        return out or None
+
+    def SM_presetCategoryNames(self, f):
+        return [(i, self.renderPresets.MapIndexToCategory(f, i)) for i in sorted(self.renderPresets.LoadCategories(f))]
+
     def getNodeByName(self, n):
         return next((x for x in self._nodes if x.name == n), None)
 
@@ -267,7 +312,55 @@ class Runtime:
             return 0
         if s.startswith("sliderTime ="):
             return None
+        if s.startswith("persistent global"):
+            return None
+        m = re.match(r"if classOf (\w+) == Point2", s)
+        if m:
+            v = self.mxs_globals.get(m.group(1))
+            return None if v is None else list(v)
+        if s.startswith("#((animationRange.start"):
+            return list(self.anim_range)
+        m = re.match(r"animationRange = interval (-?\d+)f (-?\d+)f", s)
+        if m:
+            self.anim_range = (int(m.group(1)), int(m.group(2)))
+            return None
+        m = re.match(r"SM_timelineUser = \[(-?\d+),(-?\d+)\]; SM_timelineSet = \[(-?\d+),(-?\d+)\]", s)
+        if m:
+            g = [int(x) for x in m.groups()]
+            self.mxs_globals.update(SM_timelineUser=(g[0], g[1]), SM_timelineSet=(g[2], g[3]))
+            return None
+        if s == "max quick render":
+            return self._quick_render()
+        if s == "SM_batchDialogs":
+            return list(self.mxs_globals.get("dialogs", []))
         return None  # other MAXScript: ignored by the stand-in
+
+    def GetQuietMode(self):
+        return self.quiet
+
+    def SetQuietMode(self, b):
+        self.quiet = bool(b)
+
+    def _quick_render(self):
+        """Writes every output file like Max would. Outside quiet mode an existing file raises,
+        standing in for the modal "File Exists" dialog that stopped the batch."""
+        import os
+        r = self.renderers.current
+        files = []
+        if self.rendSaveFile and self.rendOutputFilename:
+            files.append(self.rendOutputFilename)
+        if self._elmgr.active:
+            files += [self._elmgr.files[i] for i, el in enumerate(self._elmgr.els)
+                      if el.enabled and self._elmgr.files.get(i)]
+        if getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
+            files.append(r.output_rawFileName)
+        for f in files:
+            if os.path.exists(f) and not self.quiet:
+                raise RuntimeError("File Exists dialog: " + f)
+            os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+            open(f, "w").write("img")
+        self.rendered.append(files)
+        return True
 
     def setSaveRequired(self, b):
         self._save_required = b

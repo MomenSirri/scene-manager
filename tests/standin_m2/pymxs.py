@@ -39,13 +39,13 @@ class Node:
         self.inode = type("I", (), {"handle": _handles[0]})()
         self.pos = Point3(0, 0, 0)
         self.controller = None
-        self.isHidden = False
+        self._hidden = False
+        self._frozen = False
         self.renderable = True
         self.xray = False
         self.castShadows = True
         self.primaryVisibility = True
         self.secondaryVisibility = True
-        self.isFrozen = False
         self.layer = None
         self.lockflags = set()
         self.keys = []
@@ -54,10 +54,64 @@ class Node:
     def __repr__(self):
         return "$%s" % self.name
 
+    # As in Max 2026: the node's own flags; a set is ignored while the node's layer is hidden / frozen.
+    @property
+    def isNodeHidden(self):
+        return self._hidden
+
+    @isNodeHidden.setter
+    def isNodeHidden(self, v):
+        if self.layer is None or self.layer.on:
+            self._hidden = bool(v)
+
+    @property
+    def isNodeFrozen(self):
+        return self._frozen
+
+    @isNodeFrozen.setter
+    def isNodeFrozen(self, v):
+        if self.layer is None or not self.layer.isFrozen:
+            self._frozen = bool(v)
+
+    @property
+    def isHidden(self):   # node or layer
+        return self._hidden or (self.layer is not None and not self.layer.on)
+
+    @isHidden.setter
+    def isHidden(self, v):   # settable on a node in Max (the data helper is hidden this way)
+        self._hidden = bool(v)
+
+    @property
+    def isFrozen(self):
+        return self._frozen or (self.layer is not None and self.layer.isFrozen)
+
+    @isFrozen.setter
+    def isFrozen(self, v):
+        self._frozen = bool(v)
+
 
 class Layer:
     def __init__(self, name):
         self.name, self.on, self.renderable, self.isFrozen = name, True, True, False
+
+    @property
+    def ishidden(self):
+        return not self.on
+
+    @ishidden.setter
+    def ishidden(self, v):
+        self.on = not v
+
+    @property
+    def isfrozen(self):
+        return self.isFrozen
+
+    @isfrozen.setter
+    def isfrozen(self, v):
+        self.isFrozen = bool(v)
+
+    def getParent(self):
+        return None
 
 
 class XRef:
@@ -137,6 +191,9 @@ class Runtime:
         self.rendSaveFile, self.rendOutputFilename = False, ""
         self.rendTimeType, self.rendNThFrame, self.rendPickupFrames = 1, 1, ""
         self.sliderTime, self.rendStart, self.rendEnd = 0, 0, 100
+        self.anim_range = (0, 100)
+        self.mxs_globals = {}
+        self.quiet = False
         self.maxFilePath, self.maxFileName = "C:/scenes/", "test.max"
         self.environmentMap = None
         self.useEnvironmentMap = True
@@ -235,9 +292,31 @@ class Runtime:
         if m:
             return int(getattr(self, m.group(1)))
         m = re.match(r"sliderTime = (-?\d+)f", code)
-        if m:
-            self.sliderTime = int(m.group(1))
+        if m:  # Max clamps the time slider to animationRange
+            self.sliderTime = min(max(int(m.group(1)), self.anim_range[0]), self.anim_range[1])
             return None
+        if code.startswith("persistent global"):
+            return None
+        m = re.match(r"if classOf (\w+) == Point2", code)
+        if m:
+            v = self.mxs_globals.get(m.group(1))
+            return None if v is None else list(v)
+        if code.startswith("#((animationRange.start"):
+            return list(self.anim_range)
+        m = re.match(r"animationRange = interval (-?\d+)f (-?\d+)f", code)
+        if m:
+            self.anim_range = (int(m.group(1)), int(m.group(2)))
+            return None
+        m = re.match(r"SM_timelineUser = \[(-?\d+),(-?\d+)\]; SM_timelineSet = \[(-?\d+),(-?\d+)\]", code)
+        if m:
+            g = [int(x) for x in m.groups()]
+            self.mxs_globals.update(SM_timelineUser=(g[0], g[1]), SM_timelineSet=(g[2], g[3]))
+            return None
+        if code == "SM_keyRange == undefined":
+            return False
+        if "SM_keyRange SM_keyCam" in code:
+            n = self.SM_keyCam
+            return [min(n.keys), max(n.keys)] if n is not None and n.keys else None
         m = re.search(r"rendStart = (-?\d+)f; rendEnd = (-?\d+)f", code)
         if m:
             self.rendStart, self.rendEnd = int(m.group(1)), int(m.group(2))

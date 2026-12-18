@@ -150,17 +150,32 @@ def read_hdri(texmap):
     return str(path), round(rot % 360.0, 2), round(mult, 4)
 
 
+BITMAP_CLASSES = ["Bitmaptexture", "BitmapTexture"]
+
+
+def hdri_classes():
+    """Map classes the current renderer should get for an HDRI: its native bitmap when that plugin is
+    loaded (VRayBitmap), else the generic Bitmaptexture."""
+    native = [n for n in HDRI_CLASSES.get(renderer(), []) if getattr(rt, n, None) is not None]
+    return native or BITMAP_CLASSES
+
+
 def make_hdri(key, path, rotation=0.0, intensity=1.0):
-    """File map set up for spherical environment use. Reused under `key`."""
+    """File map set up for spherical environment use. Reused under `key`.
+
+    The map class follows the current renderer. Before, a Bitmaptexture built while Arnold was current
+    was reused under V-Ray (it was in the accepted list), so V-Ray got a Bitmaptexture HDRI after any
+    Arnold activation. Native maps are kept under their own key per renderer; a map of the wrong class is replaced."""
     if not path:
         raise RuntimeError("No HDRI file set.")
-    native = HDRI_CLASSES.get(renderer(), [])
+    want = hdri_classes()
+    if want is not BITMAP_CLASSES:
+        key = "%s@%s" % (key, renderer())   # one map per renderer: switching back and forth reuses both
     m = mapstore.get(key)
-    ok_classes = native + ["Bitmaptexture", "BitmapTexture"]
-    if m is None or class_name(m) not in ok_classes:
-        m = make(native) or rt.Bitmaptexture()
+    if m is None or class_name(m) not in want:
+        m = make(want) or rt.Bitmaptexture()
         try:
-            m.name = "SM " + key.split(":")[-1].upper()
+            m.name = "SM " + key.split("@")[0].split(":")[-1].upper()
         except Exception:
             pass
         mapstore.put(key, m)
@@ -178,6 +193,20 @@ def make_hdri(key, path, rotation=0.0, intensity=1.0):
         m.coords.U_Offset = float(rotation) / 360.0
         m.output.output_amount = float(intensity)
     return m
+
+
+def missing_file(path):
+    """True when `path` is an absolute file path that does not exist. Relative paths and paths 3ds Max
+    finds through its map paths are left to Max."""
+    import os
+    p = str(path or "")
+    if not p or not os.path.isabs(p) or os.path.isfile(p):
+        return False
+    try:
+        found = rt.mapPaths.getFullFilePath(os.path.basename(p))
+        return not (found and os.path.isfile(str(found)))
+    except Exception:
+        return True
 
 
 # ---- background / GI / reflection ---------------------------------------
@@ -201,6 +230,14 @@ def set_background(texmap):
             return
     rt.environmentMap = texmap
     rt.useEnvironmentMap = texmap is not None
+
+
+ENV_OVERRIDE_RENDERERS = ("vray", "corona")
+
+
+def supports_env_overrides(r=None):
+    """True when the current renderer has GI / reflection environment overrides (V-Ray, Corona)."""
+    return (r or renderer()) in ENV_OVERRIDE_RENDERERS
 
 
 def get_gi():

@@ -14,7 +14,7 @@ import uuid
 
 from pymxs import runtime as rt
 
-from . import nodes, registry, storage, tokens
+from . import nodes, registry, storage, tokens, validate
 from .undo import undo_step
 
 _instance = None
@@ -87,14 +87,74 @@ class SetupManager:
 
     def commit(self, notify=True):
         self._index = None
-        storage.save(self.data)
+        try:
+            storage.save(self.data)
+        except Exception:
+            # Memory must not drift from what the scene holds: go back to the stored state, then report.
+            self.reload()
+            raise
         if notify:
             self._notify()
+
+    def _save_quiet(self):
+        """Store bookkeeping (the active setup) without failing an activation, e.g. in read-only mode."""
+        try:
+            storage.save(self.data)
+        except storage.ReadOnlyError:
+            pass
+        except Exception as e:
+            print("Scene Manager: could not store the active setup: %s" % e)
 
     def reload(self):
         self._index = None
         self.data = storage.load()
         self._notify()
+
+    # ---- data safety -------------------------------------------------------
+    def data_status(self):
+        """What load found (ok / empty / repaired / recovered / newer) and the backups kept in the scene."""
+        st = dict(storage.STATUS)
+        st["backups"] = [{k: b.get(k) for k in ("time", "reason", "file", "size")} for b in storage.backups()]
+        st["setups"] = len(self.setups())
+        return st
+
+    def restore_backup(self, index=-1):
+        """Replace the setups with backup `index` (default: the newest). The current setups are backed up first."""
+        lst = storage.backups()
+        if not lst:
+            raise KeyError("This scene has no Scene Manager backups")
+        try:
+            b = lst[int(index)]
+        except (IndexError, ValueError, TypeError):
+            raise KeyError("No backup %r; there are %d" % (index, len(lst)))
+        data, issues, newer = storage.parse(b["raw"])  # ValueError: still unreadable (copy is on disk)
+        if newer:
+            raise ValueError("That backup is from a newer Scene Manager; update the tool to restore it")
+        storage.keep_backup(storage.dumps(self.data), "before restoring the backup of %s" % b.get("time"))
+        self.data = data
+        self.commit()
+        return {"restored": b.get("time"), "setups": len(self.setups()), "repaired": issues}
+
+    def import_data(self, data, folder_name=None, parent=None):
+        """Add the tree of another scene's data (Merge, XRef, .max import) under a new folder.
+
+        Ids are renewed so nothing collides with this scene. Returns the new folder (or None if no setups)."""
+        data = copy.deepcopy(data)
+        storage.sanitize(data)
+        src = [i for i in data["items"]]
+        if not any(i["type"] == "setup" for i in src):
+            return None
+        root = None
+        if folder_name:
+            root = self._insert(storage.new_item("folder", folder_name), parent)
+        new_ids = {i["id"]: uuid.uuid4().hex for i in src}
+        for i in src:
+            i["id"] = new_ids[i["id"]]
+            i["parent"] = new_ids.get(i.get("parent")) or (root["id"] if root else parent)
+            self.items.append(i)
+        self._index = None
+        self.commit()
+        return root
 
     # ---- tree queries ------------------------------------------------------
     @property
@@ -112,10 +172,18 @@ class SetupManager:
         return [i for i in self.items if i.get("parent") == parent_id]
 
     def descendants(self, item_id):
-        out = []
-        for c in self.children(item_id):
+        """Everything below an item, depth first. Safe on a damaged tree (a loop is walked once)."""
+        kids = {}
+        for i in self.items:
+            kids.setdefault(i.get("parent"), []).append(i)
+        out, seen, stack = [], {item_id}, list(reversed(kids.get(item_id, [])))
+        while stack:
+            c = stack.pop()
+            if c["id"] in seen:
+                continue
+            seen.add(c["id"])
             out.append(c)
-            out.extend(self.descendants(c["id"]))
+            stack.extend(reversed(kids.get(c["id"], [])))
         return out
 
     def chain(self, item):
@@ -201,8 +269,7 @@ class SetupManager:
         ctx = tokens.base_context()
         ctx["setup"] = item["name"]
         ctx["folder"] = self.get(item["parent"])["name"] if item.get("parent") and self.get(item["parent"]) else ""
-        cam = (eff.get("camera") or {}).get("camera") or {}
-        ctx["camera"] = cam.get("name", "nocam")
+        ctx["camera"] = self._camera_name(eff)
         out = eff.get("output") or {}
         ctx["width"] = out.get("width", ctx["width"])
         ctx["height"] = out.get("height", ctx["height"])
@@ -211,6 +278,27 @@ class SetupManager:
             if hook and m.key in eff:
                 hook(ctx, eff[m.key])
         return ctx
+
+    def _camera_name(self, eff):
+        """{camera}: the camera this setup renders through. The setup's own (or its folder's) camera,
+        else the baseline's, else the one the active viewport shows now (a setup without a Camera
+        module leaves the viewport alone, so that is the camera it renders). Current node name, so a
+        renamed camera gives its new name."""
+        refs = [(eff.get("camera") or {}).get("camera"), (self.baseline.get("camera") or {}).get("camera")]
+        for r in refs:
+            if r:
+                try:
+                    n = nodes.resolve(r)
+                except Exception:
+                    n = None
+                return str(n.name) if n is not None else str(r.get("name") or "nocam")
+        try:
+            cam = rt.viewport.getCamera()
+            if cam is not None:
+                return str(cam.name)
+        except Exception:
+            pass
+        return "nocam"
 
     def summary(self, item, key):
         st = self.module_state(item, key)
@@ -301,6 +389,8 @@ class SetupManager:
         if registry.get(module_key) is None:
             raise KeyError("Unknown module %r" % module_key)
         item = self.require(key)
+        own = (item["modules"].get(module_key) or {}).get("values") or {}
+        values = validate.check(registry.get(module_key), values, own)  # raises before anything changes
         entry = item["modules"].setdefault(module_key, {"enabled": None, "values": {}})
         if not self.module_state(item, module_key)["enabled"]:
             entry["enabled"] = True
@@ -370,6 +460,11 @@ class SetupManager:
             p = self.require(parent)
             if p["type"] != "folder" or p is item or p in self.descendants(item["id"]):
                 raise ValueError("Can only move into a folder that is not inside the item")
+            parent = p["id"]  # a name or path was given: store the id
+        else:
+            parent = None
+        if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
+            raise ValueError("index must be a whole number")
         self.items.remove(item)
         item["parent"] = parent
         item["name"] = self.unique_name(item["name"], parent, exclude=item)
@@ -380,14 +475,49 @@ class SetupManager:
             self.items.insert(self.items.index(sibs[max(0, index)]), item)
         self.commit()
 
-    def set_order(self, structure):
-        """Rebuild order and parents from [(id, parent_id), ...] in display order (from the UI)."""
+    def set_order(self, structure, reparent_only=False):
+        """Rebuild order and parents from [(id, parent_id), ...] in display order (from the UI).
+
+        reparent_only: change parents only and keep the stored order (the tree is filtered, so the
+        hidden items have no display position).
+
+        Checked as a whole before anything changes: every parent must be a folder, no item may end up
+        inside itself, and no id may appear twice. A bad structure raises ValueError and the tree stays."""
         by_id = {i["id"]: i for i in self.items}
+        parents, order = {}, []
+        for entry in structure:
+            try:
+                iid, parent = entry
+            except (TypeError, ValueError):
+                raise ValueError("set_order: each entry must be (id, parent_id), got %r" % (entry,))
+            if iid not in by_id:
+                continue  # deleted meanwhile
+            if iid in parents:
+                raise ValueError("set_order: %r is listed twice" % by_id[iid]["name"])
+            if parent is not None:
+                p = by_id.get(parent)
+                if p is None or p["type"] != "folder":
+                    raise ValueError("set_order: parent of %r is not a folder" % by_id[iid]["name"])
+            parents[iid] = parent
+            order.append(iid)
+        final = {i: parents.get(i, by_id[i].get("parent")) for i in by_id}
+        for iid in final:  # the new tree must have no loops
+            seen, cur = set(), iid
+            while cur is not None:
+                if cur in seen:
+                    raise ValueError("set_order: %r would end up inside itself" % by_id[iid]["name"])
+                seen.add(cur)
+                cur = final.get(cur)
+        if reparent_only:
+            for iid in order:
+                by_id[iid]["parent"] = parents[iid]
+            self._index = None
+            self.commit()
+            return
         new = []
-        for iid, parent in structure:
-            if iid in by_id:
-                by_id[iid]["parent"] = parent
-                new.append(by_id.pop(iid))
+        for iid in order:
+            by_id[iid]["parent"] = parents[iid]
+            new.append(by_id.pop(iid))
         new.extend(by_id.values())
         self.data["items"] = new
         self._index = None
@@ -414,6 +544,7 @@ class SetupManager:
         eff = self.effective(item)
         dialog = _RenderDialog(self._switches_renderer(eff, only))
         base_all = self.baseline
+        exempt = self._baseline_exempt(eff, only)
         redraw_off = _scene_redraw(False)  # one viewport redraw at the end instead of one per module
         try:
             for m in registry.modules():
@@ -424,7 +555,10 @@ class SetupManager:
                 # M2 deterministic activation: props (and modules) the setup does not store come from
                 # the scene baseline when one is captured, so the result does not depend on which
                 # setup was active before. Without a baseline the current scene fills the gaps (M1).
-                base = base_all.get(m.key)
+                # Modules another module of this setup sets (a render preset) start from the scene instead.
+                base = None if m.key in exempt else base_all.get(m.key)
+                if m.key in exempt and m.key not in eff:
+                    continue
                 if m.key not in eff and base is None:
                     reset = getattr(m, "reset", None)  # optional hook: undo what earlier setups changed
                     if reset is not None and not only:
@@ -448,11 +582,25 @@ class SetupManager:
             dialog.done()
         if not only:
             self.data["active"] = item["id"]
-            storage.save(self.data)
+            self._save_quiet()
         rt.redrawViews()
         self.last_apply_ms = int((time.perf_counter() - t0) * 1000)
         self._notify()
         return errors
+
+    def _baseline_exempt(self, eff, only):
+        """Module keys that must not be restored from the baseline on this activation, collected from the
+        optional module hook baseline_exempt(values) (e.g. a render preset sets the renderer modules)."""
+        out = set()
+        for m in registry.modules():
+            hook = getattr(m, "baseline_exempt", None)
+            if hook is None or m.key not in eff or (only and m.key not in only):
+                continue
+            try:
+                out.update(hook(eff[m.key]) or ())
+            except Exception:
+                traceback.print_exc()
+        return out
 
     def _switches_renderer(self, eff, only):
         """True if this apply will change the production renderer (the dialog must then be rebuilt)."""
@@ -526,7 +674,7 @@ class SetupManager:
                 traceback.print_exc()
                 errors.append("%s: %s" % (m.label, e))
         self.data["active"] = None
-        storage.save(self.data)
+        self._save_quiet()
         rt.redrawViews()
         self._notify()
         return errors

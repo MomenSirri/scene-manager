@@ -146,10 +146,14 @@ def read(obj, names):
 
 
 def write(obj, names, value):
-    """Set a property; returns the name used, or None if it does not exist."""
+    """Set a property; returns the name used, or None if it does not exist.
+    A stored None (the property was `undefined` when captured) is never written: assigning `undefined` to a
+    typed renderer parameter throws in MAXScript ("Unable to convert: undefined to type: FileName")."""
     p = find_prop(obj, names)
     if p is None:
         return None
+    if value is None:
+        return p
     v = from_json(value)
     cur = rt.getProperty(obj, rt.Name(p))
     if isinstance(cur, bool) and not isinstance(v, bool):
@@ -182,16 +186,44 @@ def snapshot(obj, include=None):
 
 
 _defaults_cache = {}
+_fresh = {}   # class name -> the unassigned renderer instance the defaults were read from
+
+
+def _keep_alive(inst):
+    """Root a renderer instance in a MAXScript global so MAXScript's garbage collector never frees it.
+    An unassigned V-Ray instance that only Python points at was collected while V-Ray still used it
+    ("MAXScript Garbage Collection Error" + crash in the 2026-12-18 stress test). One instance per renderer
+    class per Max session, so this costs a few KB."""
+    try:
+        arr = rt.execute("global SM_rendererDefaults; if SM_rendererDefaults == undefined do "
+                         "SM_rendererDefaults = #(); SM_rendererDefaults")
+        if arr is not None:
+            rt.append(arr, inst)
+    except Exception:
+        pass
 
 
 def defaults(obj=None):
-    """Snapshot of a fresh instance of the renderer class (cached per class for this Max session)."""
+    """Snapshot of a fresh instance of the renderer class (made once per class per Max session)."""
     obj = obj if obj is not None else current()
     key = str(rt.classOf(obj))
     if key not in _defaults_cache:
-        fresh = rt.classOf(obj)()   # CHECK IN MAX: makes an unassigned renderer instance with default values
+        fresh = rt.classOf(obj)()   # makes an unassigned renderer instance with default values (checked in Max)
+        _fresh[key] = fresh
+        _keep_alive(fresh)
         _defaults_cache[key] = snapshot(fresh)
     return _defaults_cache[key]
+
+
+# Renderer properties that hold file or folder paths (V-Ray irradiance map / light cache / caustics / photon
+# map load and save files, V-Ray log / profiler / memstats paths, Corona UHD cache file, ...). They are
+# machine-specific, often `undefined`, and typed FileName in MAXScript, so they are never render overrides.
+# Matched by suffix only: dmc_pathSampler_type, lightcache_pathguiding_on and fileName_addDot are settings.
+_PATH_SUFFIXES = ("filename", "file_name", "file", "filepath", "path", "folder", "dir", "directory")
+
+
+def is_path_prop(name):
+    return str(name).lower().endswith(_PATH_SUFFIXES)
 
 
 def _same(a, b):

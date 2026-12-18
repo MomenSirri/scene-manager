@@ -1,7 +1,8 @@
 """Environment: what the camera sees behind the scene. Modes None / Sky / HDRI / Custom.
 
 sky    renderer sky map (V-Ray Sky, Corona Sky, Arnold Physical Sky) linked to the active sun
-hdri   an HDRI file with rotation and intensity (VRayBitmap for V-Ray, Bitmaptexture elsewhere)
+hdri   an HDRI file with rotation and intensity (VRayBitmap for V-Ray, Bitmaptexture elsewhere; the map
+       class follows the renderer, see renderers.make_hdri)
 custom any map you built yourself; it is kept alive in the scene under its name
 GI and reflection overrides are a separate module (env_override) so they can be switched alone.
 """
@@ -76,6 +77,8 @@ class EnvironmentModule(Module):
             m = renderers.make_hdri("hdri:env", values.get("hdri"), values.get("rotation") or 0.0,
                                     1.0 if values.get("intensity") is None else values["intensity"])
             renderers.set_background(m)
+            if renderers.missing_file(values.get("hdri")):
+                raise RuntimeError("HDRI file not found: %s" % values.get("hdri"))
         elif mode == "custom":
             name = values.get("custom_map") or ""
             m = mapstore.get("custom:" + name)

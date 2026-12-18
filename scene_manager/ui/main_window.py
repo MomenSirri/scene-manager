@@ -1682,12 +1682,9 @@ class SetupTree(QtWidgets.QTreeWidget):
                 walk(w, iid)
 
         walk(self.invisibleRootItem(), None)
-        if self.panel._filtering():
-            # hidden items keep their place: only re-parent the visible ones
-            for iid, parent in structure:
-                it = self.mgr.get(iid)
-                if it is not None:
-                    it["parent"] = parent
-            self.mgr.commit()
-        else:
-            self.mgr.set_order(structure)
+        try:
+            # filtered: hidden items keep their place, only the visible ones are re-parented
+            self.mgr.set_order(structure, reparent_only=self.panel._filtering())
+        except ValueError as e:  # e.g. a folder dropped into itself: the stored tree is unchanged
+            print("Scene Manager: %s" % e)
+            self.mgr._notify()  # refill the tree from the manager

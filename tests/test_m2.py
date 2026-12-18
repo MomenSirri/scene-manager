@@ -86,3 +86,23 @@ print("missing:", repair.find_missing(mgr))
 print("repair:", repair.repair(mgr, "Cam02", "Cam01"), repair.find_missing(mgr))
 print("recapture keeps notes:", mgr.capture(night["id"]) and night["modules"]["notes"])
 print("json size", len(rt.rootNode.sm_json))
+
+# stress test 2026-12-18: objects on a hidden / frozen layer. Max ignores isNodeHidden / isNodeFrozen there;
+# the rule used to be dropped silently. Now the layer is opened for the write and closed again.
+objs = registry.get("objects")
+lay = rt.LayerManager.newLayerFromName("Hidden_Lay")
+pot = rt.add("Pot_01", "Teapot", "geometry", layer="Hidden_Lay")
+lay.on = False
+lay.isFrozen = True
+objs.apply({"rules": {"node:Pot_01": {"visible": False, "frozen": True}}}, {})
+assert pot.isNodeHidden is True and pot.isNodeFrozen is True, "object flag on hidden layer"
+assert lay.on is False and lay.isFrozen is True, "layer stays hidden and frozen"
+objs.apply({"rules": {"node:Pot_01": {"visible": True, "frozen": False}}}, {})
+assert pot.isNodeHidden is False and pot.isNodeFrozen is False, "object flag back on hidden layer"
+assert pot.isHidden is True, "the hidden layer still hides the object"
+try:
+    objs.apply({"rules": {"pattern:Nothing_*": {"visible": False}}}, {})
+    raise AssertionError("pattern with no match must be reported")
+except RuntimeError as e:
+    assert "Nothing_*" in str(e), e
+print("objects on hidden/frozen layers: ok")
