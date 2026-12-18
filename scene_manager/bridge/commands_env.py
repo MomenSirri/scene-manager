@@ -103,6 +103,9 @@ def set_environment(mode, hdri_path=None, rotation=None, intensity=None, custom_
 def set_env_overrides(gi_on=None, gi_hdri=None, gi_rotation=None, gi_intensity=None,
                       refl_on=None, refl_hdri=None, refl_rotation=None, refl_intensity=None, setup=None):
     """GI / reflection environment overrides (V-Ray, Corona)."""
+    if (gi_on or refl_on) and setup is None and not renderers.supports_env_overrides():
+        raise RuntimeError("GI / reflection environment overrides are not available for %s (V-Ray and Corona only)."
+                           % renderers.renderer())
     after = _apply_module("env_override", dict(
         gi_on=gi_on, gi_hdri=gi_hdri, gi_rotation=gi_rotation, gi_intensity=gi_intensity,
         refl_on=refl_on, refl_hdri=refl_hdri, refl_rotation=refl_rotation, refl_intensity=refl_intensity),
