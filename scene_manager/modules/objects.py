@@ -98,7 +98,44 @@ def read_state(node):
     return out
 
 
+# 3ds Max ignores isNodeHidden / isNodeFrozen on a node whose layer (or a parent layer) is hidden / frozen:
+# the set raises nothing and the flag stays as it was (checked in Max 2026). The node's own flag is
+# still what we store, so the layer chain is opened for that one write and closed again. The layer
+# keeps hiding/freezing the node; the flag takes effect when the layer is shown.
+_LAYER_FLAG = {"isNodeHidden": "ishidden", "isNodeFrozen": "isfrozen"}
+
+
+def _closed_layers(node, layer_prop):
+    out = []
+    try:
+        lay = node.layer
+        while lay is not None:
+            if bool(rt.getProperty(lay, layer_prop)):
+                out.append(lay)
+            lay = lay.getParent()
+    except Exception:
+        pass
+    return out
+
+
+def _set_flag(node, p, want):
+    rt.setProperty(node, p, want)
+    if p not in _LAYER_FLAG or bool(rt.getProperty(node, p)) == want:
+        return
+    lp = _LAYER_FLAG[p]
+    closed = _closed_layers(node, lp)
+    try:
+        for lay in closed:
+            rt.setProperty(lay, lp, False)
+        rt.setProperty(node, p, want)
+    finally:
+        for lay in reversed(closed):
+            rt.setProperty(lay, lp, True)
+
+
 def write_state(node, state):
+    """Write node flags. Returns the columns that could not be set (with the reason)."""
+    failed = []
     for col, v in state.items():
         if v is None or col not in _PROPS:
             continue
@@ -106,9 +143,12 @@ def write_state(node, state):
         want = (not v) if inv else bool(v)
         try:
             if bool(rt.getProperty(node, p)) != want:
-                rt.setProperty(node, p, want)
-        except Exception:
-            pass
+                _set_flag(node, p, want)
+            if bool(rt.getProperty(node, p)) != want:
+                failed.append("%s.%s" % (node.name, col))
+        except Exception as e:
+            failed.append("%s.%s (%s)" % (node.name, col, e))
+    return failed
 
 
 def sorted_rules(rules):
@@ -173,19 +213,28 @@ class ObjectsModule(Module):
         _restore({k: v for k, v in _touched.items() if k not in state})
         _touched.clear()
         sets = selection_sets()
-        missing = []
+        missing, empty, failed = [], [], []
         for target, row in sorted_rules(values.get("rules")):
             hits = resolve_target(target, row, sets)
             if hits is None:
                 missing.append(target)
                 continue
+            if not hits and split_target(target)[0] == "pattern":
+                empty.append(target)   # a wildcard that matches nothing is most likely a typo
             cols = {c: v for c, v in row.items() if c in _PROPS and v is not None}
             for n in hits:
                 name = str(n.name)
                 if name not in state and name not in _touched:
                     _touched[name] = read_state(n)
-                write_state(n, cols)
+                failed.extend(write_state(n, cols))
         _util.raise_missing("Object targets", missing)
+        if empty or failed:
+            msg = []
+            if empty:
+                msg.append("no object matches %s" % ", ".join(empty))
+            if failed:
+                msg.append("could not set %s" % ", ".join(failed[:10]) + (" ..." if len(failed) > 10 else ""))
+            raise RuntimeError("; ".join(msg))
 
     def differs(self, values, scene):
         if not values.get("rules"):

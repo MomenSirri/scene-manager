@@ -111,17 +111,46 @@ class LayerMgr:
 
 
 class Presets:
-    def __init__(self):
+    """As in Max 2026: LoadCategories returns a BitArray of indices (here a set), MapIndexToCategory the
+    name; loading a preset rebuilds the render elements and empties light-select lists (#(undefined, ...))."""
+    CATS = {1: "Common", 2: "Email Notifications", 3: "Scripts", 4: "Assign Renderer", 32: "V-Ray"}
+
+    def __init__(self, rt=None):
         self.loaded = []
+        self.rt = rt
+        self.values = {}   # renderer props a test preset sets on load
+
+    def _set_values(self):
+        for k, v in self.values.items():
+            setattr(self.rt.renderers.current, k, v)
+
+    def _wipe_light_selects(self):
+        if self.rt is None:
+            return
+        mgr = self.rt._elmgr
+        new = []
+        for el in mgr.els:
+            props = dict(el._props)
+            if "lightselect" in el._cls.name.lower() and "lights" in props:
+                props["lights"] = [None] * len(props["lights"] or [])
+            new.append(MaxObj(el._cls, props))
+        mgr.els = new
 
     def LoadAll(self, i, f):
         self.loaded.append(("all", f))
+        self._set_values()
+        self._wipe_light_selects()
 
     def LoadCategories(self, f):
-        return ["Common", "V-Ray", "GI", "Settings", "Render Elements"]
+        return set(self.CATS)
 
-    def Load(self, i, f, bits):
+    def MapIndexToCategory(self, f, i):
+        return self.CATS.get(i)
+
+    def Load(self, i, f, bits, loadNodes=None):
         self.loaded.append(("some", f, bits))
+        self._set_values()
+        self._wipe_light_selects()
 
     def SaveAll(self, i, f):
         open(f, "w").write("rps")
@@ -179,7 +208,7 @@ class Runtime:
         self.maxOps.GetCurRenderElementMgr = lambda: self._elmgr
         self.maxOps.getNodeByHandle = lambda h: next((n for n in self._nodes if n.inode.handle == h), None)
         self._layers = LayerMgr()
-        self.renderPresets = Presets()
+        self.renderPresets = Presets(self)
         self._nodes = []
         self.lights = []
         self.cameras = []
@@ -254,6 +283,17 @@ class Runtime:
 
     def getPropNames(self, obj):
         return [Name(k) for k in obj._props if k != "name"]
+
+    def isValidNode(self, n):
+        return isinstance(n, Node)
+
+    def SM_presetCategories(self, f, skip):
+        out = {i for i in self.renderPresets.LoadCategories(f)
+               if (self.renderPresets.MapIndexToCategory(f, i) or "").lower() != skip}
+        return out or None
+
+    def SM_presetCategoryNames(self, f):
+        return [(i, self.renderPresets.MapIndexToCategory(f, i)) for i in sorted(self.renderPresets.LoadCategories(f))]
 
     def getNodeByName(self, n):
         return next((x for x in self._nodes if x.name == n), None)

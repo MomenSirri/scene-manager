@@ -144,17 +144,64 @@ def test_arnold_env():
     rt = fresh("arnold")
     from scene_manager.core import registry
     ov = registry.get("env_override")
-    # Arnold has no GI / reflection override slots. Values from a V-Ray/Corona setup or baseline are
-    # skipped without an error (stress test 2026-12-18: every Arnold activation with a baseline failed).
+    # stress test 2026-12-18: a baseline captured under V-Ray made every Arnold activation fail.
+    # Now the values stay stored and apply when the setup renders with V-Ray or Corona.
     try:
         ov.apply({"gi_on": True, "gi_hdri": "x.hdr", "refl_on": False}, {})
-        check(True, "arnold: GI override skipped without error")
+        check(True, "arnold: GI override values are kept, no error")
     except RuntimeError as e:
-        check(False, "arnold: GI override should be a no-op, got %s" % e)
-    check(ov.differs({"gi_on": True, "gi_hdri": "x.hdr"}, ov.capture()) == set(),
-          "arnold: GI override never shows as changed")
+        check(False, "arnold: GI override should not raise: %s" % e)
+    check(ov.differs({"gi_on": True, "gi_hdri": "x.hdr"}, ov.capture()) == set(), "arnold: GI override not 'changed'")
+
+
+def test_sun_shadows_vray():
+    """VRaySun has no shadow switch: an empty include list for shadow casting does it (checked by a render)."""
+    rt = fresh("vray")
+    from scene_manager.core import registry
+    from scene_manager.modules import sun as sun_mod
+    s = rt.VRaySun(name="Sun001", pos=standin.Point3(0, -100, 100))
+    other = rt.VRayLight(name="Tree")
+    m = registry.get("sun")
+    check(m.capture()["shadows"] is True, "vray sun shadows: on by default")
+    rt.setProperty(s, "excludeList", [other])   # the user's own exclude list (illumination)
+    rt.setProperty(s, "inclExclType", 1)
+    m.apply(dict(m.capture(), shadows=False), {})
+    check(s.includeList == [] and s.inclExclType == 2 and s.castShadows is True,
+          "vray sun shadows off: empty include list, shadow casting (%s, %s)" % (s.includeList, s.inclExclType))
+    check(m.capture()["shadows"] is False, "vray sun shadows: off reads back")
+    m.apply(dict(m.capture(), shadows=True), {})
+    check(s.excludeList == [other] and s.includeList is None and s.inclExclType == 1,
+          "vray sun shadows on: the user's exclude list is back (%s, %s)" % (s.excludeList, s.inclExclType))
+    check(m.capture()["shadows"] is True, "vray sun shadows: on reads back")
+    m.apply(dict(m.capture(), shadows=False), {})
+    m.apply(dict(m.capture(), shadows=False), {})   # twice: must not save the empty list as the user's
+    m.apply(dict(m.capture(), shadows=True), {})
+    check(s.excludeList == [other], "vray sun shadows: off twice then on keeps the user's list")
+    plain = rt.Omnilight(name="Omni")
+    check(sun_mod.get_shadows(plain) is None, "a light without any shadow switch reports None")
+
+
+def test_hdri_class_follows_renderer():
+    """Stress test: after an Arnold activation V-Ray got a Bitmaptexture HDRI (reused from the map store)."""
+    rt = fresh("arnold")
+    from scene_manager.core import registry
     from scene_manager.env import renderers
-    check(not renderers.supports_env_overrides(), "arnold: no env override support reported")
+    env = registry.get("environment")
+    env.apply({"mode": "hdri", "hdri": "D:/hdri/a.exr", "rotation": 30, "intensity": 1.0}, {})
+    check(renderers.class_name(rt.environmentMap) == "Bitmaptexture", "hdri under arnold: Bitmaptexture")
+    arnold_map = rt.environmentMap
+    rt.set_renderer("vray")
+    env.apply({"mode": "hdri", "hdri": "D:/hdri/a.exr", "rotation": 30, "intensity": 1.0}, {})
+    check(renderers.class_name(rt.environmentMap) == "VRayBitmap", "hdri under vray after arnold: VRayBitmap (%s)"
+          % renderers.class_name(rt.environmentMap))
+    vray_map = rt.environmentMap
+    rt.set_renderer("arnold")
+    env.apply({"mode": "hdri", "hdri": "D:/hdri/a.exr", "rotation": 30, "intensity": 1.0}, {})
+    check(rt.environmentMap is arnold_map, "hdri back under arnold reuses the Bitmaptexture")
+    rt.set_renderer("vray")
+    env.apply({"mode": "hdri", "hdri": "D:/hdri/a.exr", "rotation": 30, "intensity": 1.0}, {})
+    check(rt.environmentMap is vray_map, "hdri back under vray reuses the VRayBitmap")
+    check(env.capture()["mode"] == "hdri", "hdri map still reads as hdri mode")
 
 
 def test_dome():
@@ -300,6 +347,8 @@ if __name__ == "__main__":
         test_sun_module(r)
         test_environment(r)
     test_arnold_env()
+    test_sun_shadows_vray()
+    test_hdri_class_follows_renderer()
     test_dome()
     test_atmosphere_and_viewport()
     test_bridge()
