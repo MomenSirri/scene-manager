@@ -14,7 +14,7 @@ import traceback
 from PySide6 import QtCore, QtNetwork
 
 from .. import config
-from . import commands
+from . import commands, validation
 
 _server = None
 
@@ -109,7 +109,8 @@ class BridgeServer(QtCore.QObject):
             fn = commands.COMMANDS.get(req.get("cmd"))
             if fn is None:
                 return {"ok": False, "error": "unknown command %r" % req.get("cmd"), "id": rid}
-            return {"ok": True, "result": fn(**(req.get("args") or {})), "id": rid}
+            args = validation.check_call(req.get("cmd"), fn, req.get("args"))
+            return {"ok": True, "result": fn(**args), "id": rid}
         except Exception as e:
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "traceback": traceback.format_exc(),
                     "id": rid}

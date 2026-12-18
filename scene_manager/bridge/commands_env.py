@@ -8,7 +8,7 @@ import os
 import pymxs
 from pymxs import runtime as rt
 
-from ..core import nodes, registry, tokens
+from ..core import nodes, registry, tokens, validate
 from ..core.manager import get_manager
 from ..env import hdri, renderers, solar
 from ..modules import sun as sun_mod
@@ -20,6 +20,7 @@ def _apply_module(key, given, setup=None, undo_label="Claude"):
     """Merge `given` over the scene values, apply, and optionally store `given` on a setup."""
     m = registry.get(key)
     given = {k: v for k, v in given.items() if v is not None}
+    given = validate.check(m, given)  # refuse bad values before the scene changes
     with undo_step(undo_label):
         values = m.capture()
         values.update(given)
