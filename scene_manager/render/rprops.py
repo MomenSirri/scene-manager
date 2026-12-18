@@ -216,14 +216,14 @@ def defaults(obj=None):
 
 
 # Renderer properties that hold file or folder paths (V-Ray irradiance map / light cache / caustics / photon
-# map load and auto-save files, V-Ray log, Corona UHD cache file, ...). They are machine-specific, usually
-# `undefined` or "", and typed FileName in MAXScript, so they are never stored as render overrides.
-_PATH_WORDS = ("filename", "file_name", "_file", "file_", "filepath", "_path", "path_", "folder", "directory")
+# map load and save files, V-Ray log / profiler / memstats paths, Corona UHD cache file, ...). They are
+# machine-specific, often `undefined`, and typed FileName in MAXScript, so they are never render overrides.
+# Matched by suffix only: dmc_pathSampler_type, lightcache_pathguiding_on and fileName_addDot are settings.
+_PATH_SUFFIXES = ("filename", "file_name", "file", "filepath", "path", "folder", "dir", "directory")
 
 
 def is_path_prop(name):
-    n = str(name).lower()
-    return n.endswith("file") or n.endswith("path") or any(w in n for w in _PATH_WORDS)
+    return str(name).lower().endswith(_PATH_SUFFIXES)
 
 
 def _same(a, b):

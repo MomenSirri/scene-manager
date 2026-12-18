@@ -62,10 +62,13 @@ rprops.defaults(r)
 ok(len(rooted) == 1, "defaults instance made once per class")
 
 # Path heuristic
-for p in FILE_PROPS + ("output_rawFileName", "gi_uhdcache_file", "lightcache_autoSaveFileName"):
+for p in FILE_PROPS + ("output_rawFileName", "gi_uhdcache_file", "lightcache_autoSaveFileName",
+                       "photonMap_saveFileName", "system_memstats_path", "system_profiler_path"):
     ok(rprops.is_path_prop(p), "path prop: %s" % p)
 for p in ("system_region_x", "filter_on", "gi_on", "lightcache_subdivs", "imageSampler_type_new",
-          "options_displacement", "dmc_earlyTermination_amount"):
+          "options_displacement", "dmc_earlyTermination_amount",
+          # real V-Ray 7 settings with "path"/"file" inside the name (seen live 2026-12-18)
+          "dmc_pathSampler_type", "lightcache_pathguiding_on", "fileName_addDot", "output_fileOnly"):
     ok(not rprops.is_path_prop(p), "not a path prop: %s" % p)
 
 # A setup / baseline saved by the old code (nulls and file paths in it) applies cleanly.
