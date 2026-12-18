@@ -21,25 +21,43 @@ INTENSITY = ["multiplier", "intensity"]
 MEMBER_PROPS = ["lights", "includedNodes", "nodes", "includeList"]
 
 
-def _is_light_select(el):
+def is_light_select(el):
     c = str(rt.classOf(el)).lower()
     return "lightselect" in c or "light_select" in c
 
 
-def groups():
-    """{group name: [light nodes]}"""
+def valid_nodes(items):
+    """Nodes of a MAXScript node list, without undefined entries and deleted nodes."""
+    out = []
+    for n in (items or []):
+        if n is None:
+            continue
+        try:
+            if not rt.isValidNode(n):
+                continue
+        except Exception:
+            pass
+        out.append(n)
+    return out
+
+
+def groups(empty=None):
+    """{group name: [light nodes]}. `empty` (a list) collects light-select elements that hold no lights."""
     out, grouped = {}, set()
     try:
         els = render_elements.elements()
     except Exception:
         els = []
     for _, el in els:
-        if not _is_light_select(el):
+        if not is_light_select(el):
             continue
         p = rprops.find_prop(el, MEMBER_PROPS)
-        members = [n for n in (rt.getProperty(el, rt.Name(p)) or [])] if p else []
-        members = [n for n in members if n is not None and nodes.is_light(n)]
-        out[render_elements.element_name(el)] = members
+        members = valid_nodes(rt.getProperty(el, rt.Name(p))) if p else []
+        members = [n for n in members if nodes.is_light(n)]
+        name = render_elements.element_name(el)
+        out[name] = members
+        if not members and empty is not None:
+            empty.append(name)
         grouped.update(str(n.name) for n in members)
     for l in nodes.list_lights():
         if str(l.name) not in grouped:
@@ -88,12 +106,14 @@ class LightMixModule(Module):
     def apply(self, values, context):
         rows = values.get("groups") or {}
         base = values.get("base") or {}
-        missing = []
-        g = groups()
+        missing, empty = [], []
+        g = groups(empty)
         for name, row in rows.items():
             if name not in g:
                 missing.append(name)
                 continue
+            if name in empty and (row.get("on") is False or abs(float(row.get("mult", 1)) - 1) > 1e-6):
+                missing.append("%s (its light select holds no lights)" % name)
             for l in g[name]:
                 if row.get("on") is not None and rt.isProperty(l, rt.Name("on")):
                     l.on = bool(row["on"])
