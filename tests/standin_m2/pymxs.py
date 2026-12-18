@@ -137,6 +137,9 @@ class Runtime:
         self.rendSaveFile, self.rendOutputFilename = False, ""
         self.rendTimeType, self.rendNThFrame, self.rendPickupFrames = 1, 1, ""
         self.sliderTime, self.rendStart, self.rendEnd = 0, 0, 100
+        self.anim_range = (0, 100)
+        self.mxs_globals = {}
+        self.quiet = False
         self.maxFilePath, self.maxFileName = "C:/scenes/", "test.max"
         self.environmentMap = None
         self.useEnvironmentMap = True
@@ -235,9 +238,31 @@ class Runtime:
         if m:
             return int(getattr(self, m.group(1)))
         m = re.match(r"sliderTime = (-?\d+)f", code)
-        if m:
-            self.sliderTime = int(m.group(1))
+        if m:  # Max clamps the time slider to animationRange
+            self.sliderTime = min(max(int(m.group(1)), self.anim_range[0]), self.anim_range[1])
             return None
+        if code.startswith("persistent global"):
+            return None
+        m = re.match(r"if classOf (\w+) == Point2", code)
+        if m:
+            v = self.mxs_globals.get(m.group(1))
+            return None if v is None else list(v)
+        if code.startswith("#((animationRange.start"):
+            return list(self.anim_range)
+        m = re.match(r"animationRange = interval (-?\d+)f (-?\d+)f", code)
+        if m:
+            self.anim_range = (int(m.group(1)), int(m.group(2)))
+            return None
+        m = re.match(r"SM_timelineUser = \[(-?\d+),(-?\d+)\]; SM_timelineSet = \[(-?\d+),(-?\d+)\]", code)
+        if m:
+            g = [int(x) for x in m.groups()]
+            self.mxs_globals.update(SM_timelineUser=(g[0], g[1]), SM_timelineSet=(g[2], g[3]))
+            return None
+        if code == "SM_keyRange == undefined":
+            return False
+        if "SM_keyRange SM_keyCam" in code:
+            n = self.SM_keyCam
+            return [min(n.keys), max(n.keys)] if n is not None and n.keys else None
         m = re.search(r"rendStart = (-?\d+)f; rendEnd = (-?\d+)f", code)
         if m:
             self.rendStart, self.rendEnd = int(m.group(1)), int(m.group(2))
