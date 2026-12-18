@@ -152,12 +152,29 @@ def _center(sun):
     return rt.Point3(0, 0, 0), False
 
 
+def _axis(sun):
+    """Local +Z of a sun without a target, normalized (it shines along -Z), or None if it can't be read."""
+    try:
+        z = sun.transform.row3
+        x, y, zz = float(z.x), float(z.y), float(z.z)
+    except Exception:  # stand-in nodes in the offline tests have no transform
+        return None
+    n = math.sqrt(x * x + y * y + zz * zz)
+    return (x / n, y / n, zz / n) if n > 1e-9 else None
+
+
 def get_direction(sun):
-    c, _ = _center(sun)
+    c, targeted = _center(sun)
     dx, dy, dz = float(sun.pos.x - c.x), float(sun.pos.y - c.y), float(sun.pos.z - c.z)
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if not targeted:
+        # A free sun lights along its own -Z axis wherever it stands, so its rotation is the direction.
+        axis = _axis(sun)
+        if axis is not None:
+            dx, dy, dz = axis
     az = math.degrees(math.atan2(dx, dy)) % 360.0
     el = math.degrees(math.atan2(dz, math.hypot(dx, dy)))
-    return round(az, 2), round(el, 2), math.sqrt(dx * dx + dy * dy + dz * dz)
+    return round(az, 2), round(el, 2), dist
 
 
 def set_direction(sun, azimuth, elevation, distance=None):
@@ -168,13 +185,20 @@ def set_direction(sun, azimuth, elevation, distance=None):
     if ctrl and ctrl not in MOVABLE_CONTROLLERS:
         raise RuntimeError("%s is driven by %s (Daylight system or Sun Positioner). Change that system instead."
                            % (sun.name, ctrl))
-    c, _ = _center(sun)
+    c, targeted = _center(sun)
     if distance is None:
         distance = get_direction(sun)[2] or 10000.0
     az, el = math.radians(azimuth), math.radians(elevation)
-    sun.pos = rt.Point3(float(c.x) + distance * math.cos(el) * math.sin(az),
-                        float(c.y) + distance * math.cos(el) * math.cos(az),
-                        float(c.z) + distance * math.sin(el))
+    d = (math.cos(el) * math.sin(az), math.cos(el) * math.cos(az), math.sin(el))
+    sun.pos = rt.Point3(float(c.x) + distance * d[0], float(c.y) + distance * d[1], float(c.z) + distance * d[2])
+    if not targeted:
+        aim(sun, d)
+
+
+def aim(sun, d):
+    """Turn a sun without a target so its light (local -Z) comes from direction d (unit vector towards the sun).
+    Moving it is not enough: a free directional light keeps shining the way it is rotated."""
+    sun.dir = rt.Point3(*d)   # MAXScript node.dir = local +Z axis
 
 
 @register
