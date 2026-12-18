@@ -252,7 +252,10 @@ fn SM_batchDialogCB = (
             if t == "ok" or t == "close" do ( UIAccessor.PressButton btns[1]; answered = t )
         )
     )
-    append SM_batchDialogs (title + " -> " + (if answered == "" then "left open" else answered))
+    -- render progress windows and frame buffers (Rendering - x.png, Arnold RenderView, V-Ray frame buffer)
+    -- open with every render and close on their own: answer nothing and keep them out of the log
+    if answered != "" or not (title == "" or matchPattern lt pattern:"*render*" or matchPattern lt pattern:"*frame buffer*") do
+        append SM_batchDialogs (title + " -> " + (if answered == "" then "left open" else answered))
     true
 )
 """
@@ -454,7 +457,8 @@ def status():
     if _job is None:
         return {"state": "idle"}
     j = {k: v for k, v in _job.items() if k != "ids"}
-    j["done"] = len(_job["results"])
+    j["done"] = sum(1 for r in _job["results"] if r["status"] != "cancelled")
+    j["cancelled"] = len(_job["results"]) - j["done"]
     j["elapsed"] = round((_job["finished"] or time.time()) - _job["started"], 1)
     return j
 
