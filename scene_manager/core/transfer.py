@@ -32,7 +32,7 @@ from pymxs import runtime as rt
 from . import storage
 
 PREFIX = "SceneManager_Data_"
-_PY = "python.execute \\\"import scene_manager.core.transfer as t; t.%s\\\""
+_PY = "python.execute \\\"import %s as t; t.%%s\\\"" % __name__  # this module, wherever it is loaded from
 _EVENTS = (("filePreSave", "on_pre_save()"), ("filePreMerge", "on_pre_merge()"),
            ("filePostMerge", "on_post_merge()"))
 
