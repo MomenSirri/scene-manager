@@ -77,9 +77,17 @@ class Node:
     def isHidden(self):   # node or layer
         return self._hidden or (self.layer is not None and not self.layer.on)
 
+    @isHidden.setter
+    def isHidden(self, v):   # settable on a node in Max (the data helper is hidden this way)
+        self._hidden = bool(v)
+
     @property
     def isFrozen(self):
         return self._frozen or (self.layer is not None and self.layer.isFrozen)
+
+    @isFrozen.setter
+    def isFrozen(self, v):
+        self._frozen = bool(v)
 
 
 class Layer:
