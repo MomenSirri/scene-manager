@@ -59,7 +59,11 @@ def import_setups(path, folder=None):
     """Add the setups of a preset .json file. Their folders are recreated (below `folder` when given);
     a name already used there gets a number."""
     mgr = get_manager()
-    added = mgr.import_items(path, parent=folder)
+    parent = None
+    if folder:  # an existing folder (id, name or path), else created like capture_setup does
+        f = mgr.get(folder)
+        parent = f["id"] if f is not None else mgr.ensure_folder_path(folder)
+    added = mgr.import_items(path, parent=parent)
     log("Imported %d setups from %s" % (len(added), path))
     return {"imported": [mgr.path(i) for i in added]}
 

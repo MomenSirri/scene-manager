@@ -184,6 +184,10 @@ check(sorted(mgr.path(i) for i in again) == ["Exterior / Cam B 2", "Exterior / D
 lib = mgr.add_folder("Library")
 put = mgr.import_items(preset, parent=lib["id"])
 check(sorted(mgr.path(i) for i in put)[0] == "Library / Exterior / Cam B", "import below a chosen folder")
+from scene_manager.bridge import commands_data as CD  # noqa: E402
+CD.get_manager = M.get_manager
+r = CD.import_setups(preset, folder="New / Place")
+check(sorted(r["imported"])[0] == "New / Place / Exterior / Cam B", "bridge import into a folder path that does not exist yet: %s" % r)
 with open(preset, "w") as fh:
     json.dump({"setups": [{"name": "  ", "folder": "", "modules": {}}]}, fh)
 check(mgr.path(mgr.import_items(preset)[0]) == "Imported", "blank name in a preset becomes 'Imported'")
