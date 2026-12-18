@@ -30,6 +30,11 @@ _timer = None
 
 def init():
     rt.execute(_CALLBACKS)
+    try:
+        from .core import transfer  # setups travel with Merge / XRef (own callback id)
+        transfer.install()
+    except Exception as e:
+        print("Scene Manager: Merge/XRef support not started: %s" % e)
     if config.load().get("bridge_autostart"):
         try:
             from .bridge import max_server
@@ -42,6 +47,7 @@ def shutdown():
     """Remove our callbacks (dev_reload calls this before importing the code again)."""
     try:
         rt.execute("callbacks.removeScripts id:#SceneManager")
+        rt.execute("callbacks.removeScripts id:#SceneManagerData")
     except Exception:
         pass
     if _timer is not None:
