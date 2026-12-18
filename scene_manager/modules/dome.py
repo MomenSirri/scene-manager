@@ -55,6 +55,8 @@ class DomeModule(Module):
             for other in renderers.list_domes():   # one dome per setup
                 if other != node and rt.isProperty(other, rt.Name("on")):
                     other.on = False
+        if values.get("hdri") and renderers.missing_file(values["hdri"]):
+            raise RuntimeError("HDRI file not found: %s" % values["hdri"])
 
     def summary(self, values):
         if not values.get("light"):

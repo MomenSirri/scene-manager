@@ -39,13 +39,13 @@ class Node:
         self.inode = type("I", (), {"handle": _handles[0]})()
         self.pos = Point3(0, 0, 0)
         self.controller = None
-        self.isHidden = False
+        self._hidden = False
+        self._frozen = False
         self.renderable = True
         self.xray = False
         self.castShadows = True
         self.primaryVisibility = True
         self.secondaryVisibility = True
-        self.isFrozen = False
         self.layer = None
         self.lockflags = set()
         self.keys = []
@@ -54,10 +54,56 @@ class Node:
     def __repr__(self):
         return "$%s" % self.name
 
+    # As in Max 2026: the node's own flags; a set is ignored while the node's layer is hidden / frozen.
+    @property
+    def isNodeHidden(self):
+        return self._hidden
+
+    @isNodeHidden.setter
+    def isNodeHidden(self, v):
+        if self.layer is None or self.layer.on:
+            self._hidden = bool(v)
+
+    @property
+    def isNodeFrozen(self):
+        return self._frozen
+
+    @isNodeFrozen.setter
+    def isNodeFrozen(self, v):
+        if self.layer is None or not self.layer.isFrozen:
+            self._frozen = bool(v)
+
+    @property
+    def isHidden(self):   # node or layer
+        return self._hidden or (self.layer is not None and not self.layer.on)
+
+    @property
+    def isFrozen(self):
+        return self._frozen or (self.layer is not None and self.layer.isFrozen)
+
 
 class Layer:
     def __init__(self, name):
         self.name, self.on, self.renderable, self.isFrozen = name, True, True, False
+
+    @property
+    def ishidden(self):
+        return not self.on
+
+    @ishidden.setter
+    def ishidden(self, v):
+        self.on = not v
+
+    @property
+    def isfrozen(self):
+        return self.isFrozen
+
+    @isfrozen.setter
+    def isfrozen(self, v):
+        self.isFrozen = bool(v)
+
+    def getParent(self):
+        return None
 
 
 class XRef:

@@ -110,7 +110,9 @@ class Runtime:
         self.setSaveRequired = lambda v: None
         light = lambda n, d: Cls(n, "light", dict({"on": True, "name": n, "pos": lambda: Point3(),
                                                     "controller": None, "target": None}, **d))
-        self.VRaySun = light("VRaySun", {"intensity_multiplier": 1.0, "size_multiplier": 1.0, "shadows": True})
+        # As in V-Ray 7: no shadow switch; the light include/exclude list (castShadows is the node's object property)
+        self.VRaySun = light("VRaySun", {"intensity_multiplier": 1.0, "size_multiplier": 1.0, "castShadows": True,
+                                         "excludeList": [], "includeList": None, "inclExclType": 3})
         self.CoronaSun = light("CoronaSun", {"intensity": 1.0, "sizeMultiplier": 1.0, "castShadows": True})
         self.VRayLight = light("VRayLight", {"type": 0, "multiplier": 1.0, "texmap": None, "texmap_on": False,
                                              "invisible": False})
@@ -153,7 +155,13 @@ class Runtime:
         return o._props[str(n)]
 
     def setProperty(self, o, n, v):
-        o._props[str(n)] = v
+        n = str(n)
+        o._props[n] = v
+        # Max lights hold one list: setting the include list switches to include mode and back
+        if n == "includeList" and "excludeList" in o._props:
+            o._props["excludeList"] = None
+        elif n == "excludeList" and "includeList" in o._props:
+            o._props["includeList"] = None
 
     def getPropNames(self, o):
         return list(o._props)

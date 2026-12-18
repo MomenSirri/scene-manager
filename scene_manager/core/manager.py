@@ -414,6 +414,7 @@ class SetupManager:
         eff = self.effective(item)
         dialog = _RenderDialog(self._switches_renderer(eff, only))
         base_all = self.baseline
+        exempt = self._baseline_exempt(eff, only)
         redraw_off = _scene_redraw(False)  # one viewport redraw at the end instead of one per module
         try:
             for m in registry.modules():
@@ -424,7 +425,10 @@ class SetupManager:
                 # M2 deterministic activation: props (and modules) the setup does not store come from
                 # the scene baseline when one is captured, so the result does not depend on which
                 # setup was active before. Without a baseline the current scene fills the gaps (M1).
-                base = base_all.get(m.key)
+                # Modules another module of this setup sets (a render preset) start from the scene instead.
+                base = None if m.key in exempt else base_all.get(m.key)
+                if m.key in exempt and m.key not in eff:
+                    continue
                 if m.key not in eff and base is None:
                     reset = getattr(m, "reset", None)  # optional hook: undo what earlier setups changed
                     if reset is not None and not only:
@@ -453,6 +457,20 @@ class SetupManager:
         self.last_apply_ms = int((time.perf_counter() - t0) * 1000)
         self._notify()
         return errors
+
+    def _baseline_exempt(self, eff, only):
+        """Module keys that must not be restored from the baseline on this activation, collected from the
+        optional module hook baseline_exempt(values) (e.g. a render preset sets the renderer modules)."""
+        out = set()
+        for m in registry.modules():
+            hook = getattr(m, "baseline_exempt", None)
+            if hook is None or m.key not in eff or (only and m.key not in only):
+                continue
+            try:
+                out.update(hook(eff[m.key]) or ())
+            except Exception:
+                traceback.print_exc()
+        return out
 
     def _switches_renderer(self, eff, only):
         """True if this apply will change the production renderer (the dialog must then be rebuilt)."""
