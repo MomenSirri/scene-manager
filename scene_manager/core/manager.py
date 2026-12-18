@@ -201,8 +201,7 @@ class SetupManager:
         ctx = tokens.base_context()
         ctx["setup"] = item["name"]
         ctx["folder"] = self.get(item["parent"])["name"] if item.get("parent") and self.get(item["parent"]) else ""
-        cam = (eff.get("camera") or {}).get("camera") or {}
-        ctx["camera"] = cam.get("name", "nocam")
+        ctx["camera"] = self._camera_name(eff)
         out = eff.get("output") or {}
         ctx["width"] = out.get("width", ctx["width"])
         ctx["height"] = out.get("height", ctx["height"])
@@ -211,6 +210,27 @@ class SetupManager:
             if hook and m.key in eff:
                 hook(ctx, eff[m.key])
         return ctx
+
+    def _camera_name(self, eff):
+        """{camera}: the camera this setup renders through. The setup's own (or its folder's) camera,
+        else the baseline's, else the one the active viewport shows now (a setup without a Camera
+        module leaves the viewport alone, so that is the camera it renders). Current node name, so a
+        renamed camera gives its new name."""
+        refs = [(eff.get("camera") or {}).get("camera"), (self.baseline.get("camera") or {}).get("camera")]
+        for r in refs:
+            if r:
+                try:
+                    n = nodes.resolve(r)
+                except Exception:
+                    n = None
+                return str(n.name) if n is not None else str(r.get("name") or "nocam")
+        try:
+            cam = rt.viewport.getCamera()
+            if cam is not None:
+                return str(cam.name)
+        except Exception:
+            pass
+        return "nocam"
 
     def summary(self, item, key):
         st = self.module_state(item, key)

@@ -18,7 +18,7 @@ TOKENS = {
     "date": "YYYYMMDD",
     "time": "HHMM",
     "user": "Windows user name",
-    "project": "3ds Max project folder",
+    "project": "3ds Max project folder (its full path at the start of the output path, its name anywhere else)",
     "version": "Version number, next free one on disk unless the Output builder fixes it (e.g. _v{version})",
     "element": "Render element name (element file names only)",
 }
@@ -63,8 +63,24 @@ def resolve(template, context):
     context = dict(context)
     if "{version}" in template:
         context["version"] = version_text(template, context)
-    ctx = _Safe({k: (_clean(v) if k != "project" else v) for k, v in context.items()})
-    return os.path.normpath(template.format_map(ctx))
+    project = str(context.get("project") or "")
+    template, rooted = _root_project(template, project)
+    ctx = _Safe({k: _clean(v) for k, v in context.items()})
+    # {project} at the start of the path is the project folder itself (D:/Jobs/Villa/renders/...);
+    # anywhere else it is the folder's name, so a file name never gets "D:\..." in the middle of it.
+    ctx["project"] = _clean(re.split(r"[\\/]", project.rstrip("\\/"))[-1]) if project else ""
+    return os.path.normpath(rooted + template.format_map(ctx))
+
+
+def _root_project(template, project):
+    """Split a leading {project} off the template: (rest, project folder path)."""
+    stripped = template.lstrip()
+    if not stripped.startswith("{project}"):
+        return template, ""
+    rest = stripped[len("{project}"):]
+    if not project:
+        return rest.lstrip("/\\"), ""
+    return rest, project.rstrip("/\\") if rest[:1] in ("/", "\\") else project.rstrip("/\\") + os.sep
 
 
 _MARK = "SMVERSIONMARK"
@@ -97,8 +113,9 @@ def version_text(template, context):
 def matches(template, value):
     """True if `value` could be `template` with its {tokens} resolved (each token matches any text).
     Used by differs(): token paths are stored unresolved but read back from the scene resolved."""
-    template, value = template or "", value or ""
+    from .module_base import norm_path  # one slash style and no case, as Windows compares paths
+    template, value = norm_path(template), norm_path(value)
     if "{" not in template:
-        return os.path.normcase(template) == os.path.normcase(value)
+        return template == value
     rx = "(?s)" + ".*".join(re.escape(p) for p in re.split(r"\{[^{}]*\}", template))
-    return re.fullmatch(rx, value, flags=re.IGNORECASE) is not None
+    return re.fullmatch(rx, value) is not None
