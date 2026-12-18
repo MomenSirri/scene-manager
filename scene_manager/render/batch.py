@@ -206,8 +206,8 @@ def _output_slots():
             deep = bool(rprops.read(r, ["output_separateFolders"]))
             split_names = rel.VRAY_PROPS["vray_split_path"]
             for key, flag_names, path_names in _vray_paths():
-                if key == "vray_split" and not vfb:
-                    continue  # V-Ray writes no channel files without its frame buffer (checked live)
+                if not vfb:
+                    continue  # raw and channel files are V-Ray frame buffer output: none without it (checked live)
                 if rprops.read(r, flag_names):
                     p = rprops.read(r, path_names)
                     if isinstance(p, str) and p:
@@ -362,9 +362,10 @@ fn SM_batchDialogCB = (
             if t == "ok" or t == "close" do ( UIAccessor.PressButton btns[1]; answered = t )
         )
     )
-    -- render progress windows and frame buffers (Rendering - x.png, Arnold RenderView, V-Ray frame buffer)
+    -- render progress windows and frame buffers (Rendering - x.png, Arnold RenderView, V-Ray frame buffer,
+    -- 3ds Max frame windows titled "CamA, ACEScg, RGBA Color 16 Bits/Channel (1:1)")
     -- open with every render and close on their own: answer nothing and keep them out of the log
-    if answered != "" or not (title == "" or matchPattern lt pattern:"*render*" or matchPattern lt pattern:"*frame buffer*") do
+    if answered != "" or not (title == "" or matchPattern lt pattern:"*render*" or matchPattern lt pattern:"*frame buffer*" or matchPattern lt pattern:"*bits/channel*") do
         append SM_batchDialogs (title + " -> " + (if answered == "" then "left open" else answered))
     true
 )

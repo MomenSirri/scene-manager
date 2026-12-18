@@ -359,7 +359,7 @@ class Runtime:
           V-Ray channels <split>.<element>.0000.ext (+ RGB_color, Alpha), per-channel sub folders with
           output_separateFolders, and only once output_splitbitmap holds a saved bitmap;
           frame buffer off: Max writes each element to its own file name, no channels;
-        - raw: <raw>.0000.ext;
+        - raw: <raw>.0000.ext, only with the frame buffer on;
         - an existing V-Ray file is V-Ray's "File Exists" dialog, shown even in quiet mode. Here an unanswered
           dialog raises; with the batch's dialog watcher registered it is answered Overwrite and logged."""
         import os
@@ -373,7 +373,7 @@ class Runtime:
             if self._elmgr.active else []
         if not vfb:
             main += [f for _, f in els if f]
-        if vray and getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
+        if vfb and getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
             root, ext = os.path.splitext(r.output_rawFileName)
             files.append(root + ".0000" + ext)
         if vfb and r.output_splitgbuffer and r.output_splitfilename and r.output_splitbitmap is not None:

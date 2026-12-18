@@ -100,6 +100,7 @@ res = batch.render_setups(mgr, ids[2:3])
 files = rt.rendered[0]
 ok(res[0][1].startswith("ok") and any(f.endswith(("T_refl.exr", "T_refl_2.exr")) for f in files)
    and not any(".Reflection." in f for f in files), "VFB off: element file by its own name: %s %s" % (res, files))
+ok("not written" not in res[0][1], "VFB off: no raw/channel file expected (V-Ray writes none): %s" % res)
 r.output_on = True
 
 # --- channels the user switched on, in per-channel folders
