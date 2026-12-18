@@ -254,11 +254,12 @@ class SetupManager:
             if i["id"] == key:
                 return i
         k = str(key).strip().lower()
-        if "/" in k:  # a path "Street / Dusk"; "Street/Dusk" works too
-            kp = validate.PATH_SEPARATOR.join(p.strip() for p in k.split("/"))
-            for i in self.items:
-                if self.path(i).lower() in (k, kp):
-                    return i
+        # A full path first: "Street / Dusk" ("Street/Dusk" works too). A top-level item's path is its
+        # name, so "Street" means the top-level one even when a folder deeper down is also called Street.
+        kp = validate.PATH_SEPARATOR.join(p.strip() for p in k.split("/")) if "/" in k else k
+        for i in self.items:
+            if self.path(i).lower() in (k, kp):
+                return i
         hits = [i for i in self.items if i["name"].lower() == k]
         if len(hits) > 1:
             # Two setups (or a setup and a folder) share this name in different folders. Picking the

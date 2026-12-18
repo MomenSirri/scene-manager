@@ -78,7 +78,8 @@ def launcher_check(b, want):
         ok = bool(paths) and all("win-unpacked" in p for p in paths)
     else:
         ok = bool(paths) and all(".scene_manager\\app\\p" in p for p in paths)
-    rec("toolbar button (%s) started the %s build, older app closed" % (how, want), ok,
+    rec("toolbar button (%s): every running app is the %s build (%s)" % (
+        how, want, "new window started" if procs else "this build was already open, brought to front"), ok,
         {"new": [p.get("Path") for p in procs], "running": paths})
 
 
@@ -94,8 +95,27 @@ def wait_bridge(timeout=40):
     raise RuntimeError("bridge did not come back")
 
 
+def reload_code(b):
+    """Reload scene_manager in Max from a timer (never inside the bridge call that asks for it)."""
+    b.py("import builtins\nfrom PySide6 import QtCore\n"
+         "def _sm_reload():\n    exec(open(%r, encoding='utf-8').read(), {'__name__': '__sm_reload__'})\n"
+         "builtins._sm_reload = _sm_reload\nQtCore.QTimer.singleShot(300, builtins._sm_reload)\nresult = 'scheduled'"
+         % os.path.join(HERE, "fy7lf8_reload.py"))
+    b.close()
+    time.sleep(3)
+
+
 def main():
     b = Bridge().connect()
+    if PHASE == "cleanup":  # remove test folders left by an earlier run (after reloading the code)
+        reload_code(b)
+        b = wait_bridge()
+        for n in ("zz_IC_import", "zz_IC"):
+            r = b.raw("delete_setup", {"name": n})
+            rec("deleted %s" % n, r.get("ok"), r.get("error"))
+        names = [i["name"] for i in b.call("ui_state")["items"]]
+        rec("no zz_IC items left", not [n for n in names if n.startswith("zz")], names)
+        return
     if PHASE == "zip":
         launcher_check(b, "zip")
         return
@@ -115,12 +135,7 @@ def main():
         sys.exit("no backup, stopping")
 
     # ---- 1. reload the code in Max ------------------------------------------------------------------
-    b.py("import builtins\nfrom PySide6 import QtCore\n"
-         "def _sm_reload():\n    exec(open(%r, encoding='utf-8').read(), {'__name__': '__sm_reload__'})\n"
-         "builtins._sm_reload = _sm_reload\nQtCore.QTimer.singleShot(300, builtins._sm_reload)\nresult = 'scheduled'"
-         % os.path.join(HERE, "fy7lf8_reload.py"))
-    b.close()
-    time.sleep(3)
+    reload_code(b)
     b = wait_bridge()
     has = b.py("import scene_manager.core.manager as M, scene_manager.core.validate as V\n"
                "result = [hasattr(M, 'AmbiguousName'), hasattr(V, 'check_name')]")
@@ -205,7 +220,7 @@ def main():
                        "%s_import / %s / B / zzIC_Dup" % (T, T)])
         rec("import recreates the folders", sorted(imp["imported"]) == want, {"exported": e, "imported": imp})
     finally:
-        for n in (T, T + "_import"):
+        for n in (T + "_import", T):
             try:
                 b.call("delete_setup", name=n)
             except BridgeError as ex:
