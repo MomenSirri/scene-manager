@@ -203,6 +203,14 @@ def set_background(texmap):
     rt.useEnvironmentMap = texmap is not None
 
 
+ENV_OVERRIDE_RENDERERS = ("vray", "corona")
+
+
+def supports_env_overrides(r=None):
+    """True when the current renderer has GI / reflection environment overrides (V-Ray, Corona)."""
+    return (r or renderer()) in ENV_OVERRIDE_RENDERERS
+
+
 def get_gi():
     r, rend = renderer(), rt.renderers.current
     if r == "vray":

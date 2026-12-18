@@ -144,11 +144,17 @@ def test_arnold_env():
     rt = fresh("arnold")
     from scene_manager.core import registry
     ov = registry.get("env_override")
+    # Arnold has no GI / reflection override slots. Values from a V-Ray/Corona setup or baseline are
+    # skipped without an error (stress test 2026-12-18: every Arnold activation with a baseline failed).
     try:
-        ov.apply({"gi_on": True, "gi_hdri": "x.hdr"}, {})
-        check(False, "arnold: GI override should raise")
+        ov.apply({"gi_on": True, "gi_hdri": "x.hdr", "refl_on": False}, {})
+        check(True, "arnold: GI override skipped without error")
     except RuntimeError as e:
-        check("not available" in str(e), "arnold: GI override gives a clear error")
+        check(False, "arnold: GI override should be a no-op, got %s" % e)
+    check(ov.differs({"gi_on": True, "gi_hdri": "x.hdr"}, ov.capture()) == set(),
+          "arnold: GI override never shows as changed")
+    from scene_manager.env import renderers
+    check(not renderers.supports_env_overrides(), "arnold: no env override support reported")
 
 
 def test_dome():
