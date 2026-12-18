@@ -13,9 +13,11 @@ def ui_batch_preflight(ids):
             for e in batch.preflight(mgr, ids)]
 
 
-def ui_batch_start(ids, skip_existing=False):
-    """Start rendering setups/folders in order. skip_existing: leave out setups whose files all exist."""
-    return batch.start(get_manager(), ids, skip_existing=bool(skip_existing))
+def ui_batch_start(ids, skip_existing=False, existing="keep"):
+    """Start rendering setups/folders in order. existing: files already on disk are kept and the render saves
+    under the next free name ("keep", default), replaced ("overwrite"), or the setup is left out when all its
+    files exist ("skip"; skip_existing=True is the old spelling)."""
+    return batch.start(get_manager(), ids, skip_existing=bool(skip_existing), existing=existing or "keep")
 
 
 def ui_batch_status():

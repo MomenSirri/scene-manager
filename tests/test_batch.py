@@ -45,27 +45,94 @@ ok(all(any("V-Ray raw" in i for i in e.issues) for e in pre), "preflight flags t
 ok(any("Shared output path" in i for i in pre[0].issues), "preflight flags A and D sharing an output")
 
 # --- blocking batch: every setup writes its own files, no dialog, paths restored
+# V-Ray frame buffer on (the default): the element files come as V-Ray channels, switched on per render
 progress = []
 res = batch.render_setups(mgr, ids, on_progress=lambda i, n, p: progress.append(i))
 ok([st.split(" ")[0] for _, st in res] == ["ok"] * 4, "all four rendered: %s" % res)
 written = [f for files in rt.rendered for f in files]
-ok(len(written) == len(set(os.path.normcase(f) for f in written)) == 12,
-   "12 distinct files, none overwritten: %d" % len(written))
-ok(os.path.isfile(os.path.join(tmp, "sm_el", "T_raw_B.exr")), "raw file of B got the setup name")
+ok(len(written) == len(set(os.path.normcase(f) for f in written)) == 4 * 5,
+   "20 distinct files (main, raw, 3 channels each), none overwritten: %d" % len(written))
+ok(os.path.isfile(os.path.join(tmp, "sm_el", "T_raw_B.0000.exr")), "raw file of B got the setup name (V-Ray adds .0000)")
+ok(os.path.isfile(os.path.join(tmp, "sm_el", "B.Reflection.0000.exr")),
+   "element of B written as a V-Ray channel next to the element file, named after B's output")
 ok(os.path.isfile(os.path.join(tmp, "A_D.png")), "D's main output renamed (it was A's)")
 ok(r.output_rawFileName == raw and rt._elmgr.files[0].endswith("T_refl.exr"), "stored paths put back after each render")
+ok(r.output_splitgbuffer is False and r.output_splitfilename == "", "channels switched off again after each render")
+ok(r.output_splitbitmap is not None, "split bitmap armed (V-Ray writes no channels without it)")
 ok("renamed" in res[1][1], "status says what was renamed: %s" % res[1][1])
 ok(progress == [0, 1, 2, 3, 4], "progress callback per setup")
 ok(rt.quiet is False, "quiet mode restored after the batch")
 
-# --- a second run over existing files (from the run above) does not stop
+# --- a second batch keeps every file of the first one (the re-test bug) and needs no dialog
+before = {f: os.path.getmtime(f) for f in written}
 rt.rendered.clear()
 res = batch.render_setups(mgr, ids[:2])
-ok(all(st.startswith("ok") for _, st in res), "re-render over existing files runs through (quiet mode)")
+ok(all(st.startswith("ok") for _, st in res) and not any("dialog" in st for _, st in res),
+   "second batch runs, no dialog: %s" % res)
+new = [f for files in rt.rendered for f in files]
+ok(not set(map(os.path.normcase, new)) & set(map(os.path.normcase, written)), "second batch wrote only new names")
+ok(all(os.path.getmtime(f) == t for f, t in before.items()), "first batch's files untouched")
+ok(os.path.isfile(os.path.join(tmp, "A_2.png")) and os.path.isfile(os.path.join(tmp, "sm_el", "T_raw_2.0000.exr")),
+   "next free names: A_2.png, T_raw_2.0000.exr")
+ok("existing files kept" in res[0][1], "status says the old files were kept: %s" % res[0][1])
 
-# --- skip existing
+# --- overwrite on request: same names again, V-Ray's dialog answered by the watcher
+rt.rendered.clear()
+res = batch.render_setups(mgr, ids[:1], existing="overwrite")
+ok(res[0][1].startswith("ok") and os.path.normcase(rt.rendered[0][0]) == os.path.normcase(os.path.join(tmp, "A.png")),
+   "existing='overwrite' renders onto A.png: %s" % res)
+try:
+    batch.render_setups(mgr, ids[:1], existing="replace-all")
+    ok(False, "unknown existing policy refused")
+except ValueError:
+    ok(True, "unknown existing policy refused")
+
+# --- skip existing (frame-numbered and channel files count as existing)
 res = batch.render_setups(mgr, ids[:1], skip_existing=True)
-ok(res[0][1].startswith("skipped"), "skip_existing skips a setup whose files all exist")
+ok(res[0][1].startswith("skipped"), "skip_existing skips a setup whose files all exist: %s" % res)
+res = batch.render_setups(mgr, ids[:1], existing="skip")
+ok(res[0][1].startswith("skipped"), "existing='skip' too")
+
+# --- frame buffer off: 3ds Max writes each element under its own name, no channels expected
+r.output_on = False
+rt.rendered.clear()
+res = batch.render_setups(mgr, ids[2:3])
+files = rt.rendered[0]
+ok(res[0][1].startswith("ok") and any(f.endswith(("T_refl.exr", "T_refl_2.exr")) for f in files)
+   and not any(".Reflection." in f for f in files), "VFB off: element file by its own name: %s %s" % (res, files))
+r.output_on = True
+
+# --- channels the user switched on, in per-channel folders
+r.output_separateFolders = True
+r.output_splitbitmap = None
+for i in ids[:2]:
+    mgr.set_values(i, "render_elements", {"vray_split": True, "vray_split_path": os.path.join(tmp, "ch", "beauty.exr")})
+rt.rendered.clear()
+res = batch.render_setups(mgr, ids[:2])
+ok(all(st.startswith("ok") for _, st in res), "separate folders: written and found: %s" % res)
+ok(os.path.isfile(os.path.join(tmp, "ch", "Reflection", "beauty.Reflection.0000.exr"))
+   and os.path.isfile(os.path.join(tmp, "ch", "Reflection", "beauty_B.Reflection.0000.exr")),
+   "second setup's channels renamed inside the channel folders")
+rt.rendered.clear()
+res = batch.render_setups(mgr, ids[:1])
+ok(any("beauty_2.Reflection" in f for f in rt.rendered[0]), "existing channel files (in sub folders) kept: %s" % rt.rendered[0])
+for i in ids[:2]:
+    mgr.set_values(i, "render_elements", {"vray_split": False})
+r.output_splitgbuffer, r.output_separateFolders, r.output_splitfilename = False, False, ""
+
+# --- the module arms V-Ray channels when a setup switches them on
+from scene_manager.modules import render_elements as rel
+r.output_splitbitmap = None
+registry.get("render_elements").apply({"vray_split": True, "vray_split_path": os.path.join(tmp, "m", "s.exr")}, mgr.context(mgr.get(ids[0])))
+ok(r.output_splitgbuffer is True and r.output_splitbitmap is not None, "render_elements module arms the split bitmap")
+r.output_splitgbuffer = False
+
+# --- which existing files belong to a path
+fam = os.path.join(tmp, "fam"); os.makedirs(fam)
+for n in ("v.png", "v0001.png", "v.0001.png", "v.RGB_color.0000.png", "v_2.png", "view.png", "v.exr"):
+    open(os.path.join(fam, n), "w").write("x")
+got = sorted(os.path.basename(f) for f in batch.family(os.path.join(fam, "v.png")))
+ok(got == ["v.0001.png", "v.RGB_color.0000.png", "v.png", "v0001.png"], "family of v.png: %s" % got)
 
 # --- cancel
 rt.rendered.clear()

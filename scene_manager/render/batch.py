@@ -1,6 +1,6 @@
 """Local batch render: activate each setup and run a production render (same as Render / F9).
 
-A batch must run unattended (overnight, nobody at the PC). Three things used to stop it:
+A batch must run unattended (overnight, nobody at the PC). These things used to stop it or lose files:
 1. Every setup wrote the same file (typically the V-Ray raw/split path from the baseline), so the
    second render stopped on the modal "File Exists" dialog. Now each render's output files are
    collected after activation; a file already written earlier in this batch gets the setup name
@@ -8,14 +8,26 @@ A batch must run unattended (overnight, nobody at the PC). Three things used to 
 2. Any modal dialog (File Exists from a previous run, Missing External Files, a plug-in's message)
    waits for a click. The batch runs in 3ds Max quiet mode and a DialogMonitorOPS watcher answers
    the known dialogs (Overwrite / Continue / a single OK) and logs every dialog it saw.
-3. The whole batch was one blocking call: no progress, no cancel. `start()` now runs it as a job,
+3. Files from an earlier batch were overwritten (only names used within the same batch were avoided).
+   Now a render never lands on a file that exists on disk (existing="keep", the default): it saves
+   under the next free name (view_2.exr). existing="overwrite" replaces, "skip" leaves the setup out.
+   "Exists" counts the names renderers really write: frame numbers (main0000.png, raw.0000.exr) and
+   V-Ray channel files (split.VRayReflection.0000.exr, also in per-channel sub folders).
+4. Render elements were not written: V-Ray with its frame buffer on ignores the 3ds Max element file
+   names and writes elements only as separate channels, which never worked from script (see
+   modules/render_elements.py). The batch now expects element files where they really go and, if
+   elements have file names but channels are off, switches channels on for that render only.
+5. The whole batch was one blocking call: no progress, no cancel. `start()` now runs it as a job,
    one setup per Qt timer tick, so the bridge answers `status()` and `cancel()` between renders.
 
 Max API used: SetQuietMode / GetQuietMode, DialogMonitorOPS (RegisterNotification, UnRegisterNotification,
 Enabled, GetWindowHandle), UIAccessor (GetWindowText, GetChildWindows, PressButton, GetPopupDialogs),
 "max quick render", renderSceneDialog.close(), RenderElementMgr Get/SetRenderElementFilename.
-CHECK IN MAX: the exact button captions of the "File Exists" dialog (we accept Overwrite/Yes/Replace/OK)
-and that pressing Cancel on the "Rendering" progress dialog aborts the current frame.
+Seen live (Max 2026, V-Ray 7.40): Max's "File Exists" (Yes/No) is skipped in quiet mode; V-Ray's own
+"File Exists"/"Files Exist" (Overwrite/Cancel, raw and channel files) appears even in quiet mode. With the
+default existing="keep" the batch never renders onto an existing file, so neither dialog comes up; the
+watcher stays for existing="overwrite" and for dialogs we do not know.
+CHECK IN MAX: that pressing Cancel on the "Rendering" progress dialog aborts the current frame.
 """
 import os
 import re
@@ -25,6 +37,7 @@ from dataclasses import dataclass, field
 from pymxs import runtime as rt
 
 from ..core import nodes, tokens
+from . import rprops
 
 
 @dataclass
@@ -100,9 +113,9 @@ def preflight(mgr, keys):
         if len(matching_entries) > 1:
             for entry in matching_entries:
                 entry.issues.append("Shared output path (renamed per setup while rendering)")
-        if os.path.isfile(matching_entries[0].output):
+        if _exists(matching_entries[0].output):
             for entry in matching_entries:
-                entry.issues.append("Output file already exists")
+                entry.issues.append("Output file already exists (kept: this render saves under the next free name)")
     for matching_entries in by_extra.values():
         if len(matching_entries) > 1:
             for entry in matching_entries:
@@ -124,10 +137,13 @@ def _vray_paths():
 
 
 class _Slot:
-    """One file the coming render writes, with a way to change it and put it back."""
+    """One file the coming render writes, with a way to change it and put it back.
+    deep: the renderer may put it in sub folders (V-Ray channels with output_separateFolders).
+    undo: extra clean-up after the render (a switch the batch turned on only for this render)."""
 
-    def __init__(self, kind, path, setter):
+    def __init__(self, kind, path, setter, deep=False, undo=None):
         self.kind, self.path, self.original, self._set = kind, path, path, setter
+        self.deep, self._undo = deep, undo
 
     def set(self, path):
         self._set(path)
@@ -137,10 +153,41 @@ class _Slot:
         if self.path != self.original:
             self._set(self.original)
             self.path = self.original
+        if self._undo is not None:
+            undo, self._undo = self._undo, None
+            undo()
+
+
+def _element_slots(rel, mgr_):
+    """[(name, path)] of enabled elements that have a file name, if elements are active."""
+    if not mgr_.GetElementsActive():
+        return []
+    out = []
+    for i, el in rel.elements():
+        if el.enabled:
+            p = str(mgr_.GetRenderElementFilename(i) or "")
+            if p:
+                out.append((i, rel.element_name(el), p))
+    return out
+
+
+def _channels_path(main, element_file):
+    """Where V-Ray channels go when the batch has to switch them on: the folder of the first element file,
+    named after the main output (D:/r/Dusk.png + D:/r/el/x_Refl.exr -> D:/r/el/Dusk.exr ->
+    V-Ray writes D:/r/el/Dusk.VRayReflection.0000.exr ...)."""
+    folder = os.path.dirname(element_file)
+    stem = os.path.splitext(os.path.basename(main))[0].rstrip("#._") if main else ""
+    ext = os.path.splitext(element_file)[1] or ".exr"
+    return os.path.join(folder, (stem or "elements") + ext)
 
 
 def _output_slots():
-    """Every file the next production render writes, read from the scene after activation."""
+    """Every file the next production render writes, read from the scene after activation.
+
+    V-Ray with its frame buffer on ignores the 3ds Max element file names (checked live, V-Ray 7): the
+    elements are written only as V-Ray separate channels. So for that case the element files are not
+    expected; instead, if elements have file names and separate channels are off, the batch switches the
+    channels on for this render (next to the element files) and off again afterwards."""
     slots = []
     main = str(rt.rendOutputFilename or "")
     if main and rt.rendSaveFile:
@@ -148,69 +195,132 @@ def _output_slots():
     try:
         from ..modules import render_elements as rel
         mgr_ = rel.manager()
-        if mgr_.GetElementsActive():
-            for i, el in rel.elements():
-                if not el.enabled:
-                    continue
-                p = str(mgr_.GetRenderElementFilename(i) or "")
-                if p:
-                    slots.append(_Slot("element " + rel.element_name(el), p,
-                                       lambda v, i=i: mgr_.SetRenderElementFilename(i, v)))
-        if rel._is_vray():
-            from . import rprops
-            r = rprops.current()
+        els = _element_slots(rel, mgr_)
+        vray = rel._is_vray()
+        r = rprops.current() if vray else None
+        vfb = vray and rel.vfb_on(r)
+        if not vfb:
+            for i, name, p in els:
+                slots.append(_Slot("element " + name, p, lambda v, i=i: mgr_.SetRenderElementFilename(i, v)))
+        if vray:
+            deep = bool(rprops.read(r, ["output_separateFolders"]))
+            split_names = rel.VRAY_PROPS["vray_split_path"]
             for key, flag_names, path_names in _vray_paths():
+                if key == "vray_split" and not vfb:
+                    continue  # V-Ray writes no channel files without its frame buffer (checked live)
                 if rprops.read(r, flag_names):
                     p = rprops.read(r, path_names)
                     if isinstance(p, str) and p:
-                        slots.append(_Slot(key, p, lambda v, n=path_names, r=r: rprops.write(r, n, v)))
+                        if key == "vray_split":
+                            rel.arm_split(r)
+                            slots.append(_Slot("elements (V-Ray channels)" if els else key, p,
+                                               lambda v, r=r: rel.set_split_path(r, v), deep=deep))
+                        else:
+                            slots.append(_Slot(key, p, lambda v, n=path_names, r=r: rprops.write(r, n, v)))
+            if vfb and els and not rprops.read(r, rel.VRAY_PROPS["vray_split"]):
+                old = rprops.read(r, split_names)
+                flag = rprops.find_prop(r, rel.VRAY_PROPS["vray_split"])
+                p = _channels_path(main if main and rt.rendSaveFile else "", els[0][2])
+
+                def undo(r=r, old=old, flag=flag):
+                    rt.setProperty(r, rt.Name(flag), False)
+                    if isinstance(old, str):
+                        rprops.write(r, split_names, old)
+                rel.set_split_path(r, p)
+                rt.setProperty(r, rt.Name(flag), True)
+                slots.append(_Slot("elements (V-Ray channels)", p, lambda v, r=r: rel.set_split_path(r, v),
+                                   deep=deep, undo=undo))
     except Exception:  # elements are optional; the main output still renders
         pass
     return slots
 
 
-def _with_suffix(path, suffix, taken):
+def _with_suffix(path, suffix, taken, on_disk=True, deep=False):
+    """`path` with `_suffix` before the extension (and before a #### frame tail); the first name that is
+    neither used in this batch nor on disk. suffix "" numbers the name: view_2.exr, view_3.exr ..."""
     root, ext = os.path.splitext(path)
     trail = ""
     m = re.search(r"([._]?#+|[._]\d{4})$", root)  # keep a frame-number tail last: name.####.exr
     if m:
         root, trail = root[:m.start()], m.group(0)
-    n, cand = 1, "%s_%s%s%s" % (root, suffix, trail, ext)
-    while os.path.normcase(cand) in taken:
+    n = 1 if suffix else 2
+    while True:
+        tail = suffix if n == 1 else ("%s_%d" % (suffix, n) if suffix else str(n))
+        cand = "%s_%s%s%s" % (root, tail, trail, ext)
+        if os.path.normcase(cand) not in taken and not (on_disk and _exists(cand, deep)):
+            return cand
         n += 1
-        cand = "%s_%s_%d%s%s" % (root, suffix, n, trail, ext)
-    return cand
 
 
-def _make_unique(slots, setup_name, taken):
-    """Rename files this batch already wrote (or another slot of this render uses). Returns notes."""
-    notes = []
+KEEP, OVERWRITE, SKIP = "keep", "overwrite", "skip"
+EXISTING = (KEEP, OVERWRITE, SKIP)
+
+
+def _make_unique(slots, setup_name, taken, existing=KEEP):
+    """Give every file of this render a name no earlier render of this batch used; with existing="keep"
+    also one that is not on disk yet (files of an earlier batch are never overwritten). Returns notes."""
+    shared, kept = [], []
     suffix = _SAFE.sub("_", setup_name).strip("_") or "setup"
     for s in slots:
         key = os.path.normcase(s.path)
         if key in taken:
-            new = _with_suffix(s.path, suffix, taken)
+            # with existing="overwrite" an old file of the new name is overwritten, as asked
+            new = _with_suffix(s.path, suffix, taken, on_disk=existing == KEEP, deep=s.deep)
             s.set(new)
-            notes.append("%s -> %s" % (s.kind, os.path.basename(new)))
-            key = os.path.normcase(new)
-        taken.add(key)
-    return ["renamed (same file as an earlier setup): " + ", ".join(notes)] if notes else []
+            shared.append("%s -> %s" % (s.kind, os.path.basename(new)))
+        elif existing == KEEP and _exists(s.path, s.deep):
+            new = _with_suffix(s.path, "", taken, deep=s.deep)
+            s.set(new)
+            kept.append("%s -> %s" % (s.kind, os.path.basename(new)))
+        taken.add(os.path.normcase(s.path))
+    notes = []
+    if shared:
+        notes.append("renamed (same file as an earlier setup): " + ", ".join(shared))
+    if kept:
+        notes.append("existing files kept, saved as: " + ", ".join(kept))
+    return notes
 
 
-def _written(path, since):
-    """True if the render wrote `path`, or a frame-numbered file of it (name0000.ext, name.0000.exr)."""
+def _family_rx(path):
+    """Regex for the files a renderer really writes for `path`: the name itself, a frame number added by
+    Max (name0000.png) or V-Ray (raw.0000.exr), a V-Ray channel name (split.VRayReflection.exr) or both."""
+    stem, ext = os.path.splitext(os.path.basename(path))
+    stem = stem.rstrip("#._") if stem.rstrip("#._") else stem
+    return re.compile(re.escape(stem) + r"(\.[^.\\/]+?)?([._]?\d{4,})?" + re.escape(ext) + "$", re.I)
+
+
+def family(path, deep=False):
+    """Existing files that belong to `path` (see _family_rx), as full paths. deep: also one level of sub
+    folders (V-Ray separate folders: <folder>/<channel>/<name>.<channel>.0000.exr)."""
+    folder = os.path.dirname(path) or "."
+    rx = _family_rx(path)
+    out = []
     try:
-        if os.path.isfile(path) and os.path.getmtime(path) >= since:
-            return True
-        folder = os.path.dirname(path) or "."
-        stem, ext = os.path.splitext(os.path.basename(path))
-        stem = stem.rstrip("#._")
-        for f in os.listdir(folder):
-            if f.lower().startswith(stem.lower()) and f.lower().endswith(ext.lower()):
-                if os.path.getmtime(os.path.join(folder, f)) >= since:
-                    return True
+        for e in os.scandir(folder):
+            if e.is_file() and rx.match(e.name):
+                out.append(e.path)
+            elif deep and e.is_dir():
+                try:
+                    out += [x.path for x in os.scandir(e.path) if x.is_file() and rx.match(x.name)]
+                except OSError:
+                    pass
     except OSError:
-        pass
+        return []
+    return out
+
+
+def _exists(path, deep=False):
+    return bool(family(path, deep))
+
+
+def _written(path, since, deep=False):
+    """True if the render wrote `path`, or a frame-numbered / channel file of it."""
+    for f in family(path, deep):
+        try:
+            if os.path.getmtime(f) >= since:
+                return True
+        except OSError:
+            pass
     return False
 
 
@@ -237,7 +347,7 @@ fn SM_batchDialogCB = (
     if title == undefined do title = ""
     local lt = toLower title
     local answered = ""
-    if matchPattern lt pattern:"*file exists*" or matchPattern lt pattern:"*overwrite*" then (
+    if matchPattern lt pattern:"*file exists*" or matchPattern lt pattern:"*files exist*" or matchPattern lt pattern:"*overwrite*" then (
         if SM_batchPress hwnd #("overwrite", "yes", "replace", "ok") do answered = "overwrite"
     ) else if matchPattern lt pattern:"*missing*" then (
         if SM_batchPress hwnd #("continue", "ok", "close") do answered = "continue"
@@ -322,26 +432,38 @@ def abort_current_render():
 
 # --------------------------------------------------------------------------- one render
 
-def render_one(mgr, setup, taken, guard=None, skip_existing=False):
-    """Activate `setup`, give its files unique names within the batch, render, check the files.
+def _policy(existing, skip_existing):
+    existing = SKIP if skip_existing else (existing or KEEP)
+    if existing not in EXISTING:
+        raise ValueError("existing must be one of %s, not %r" % (", ".join(EXISTING), existing))
+    return existing
+
+
+def render_one(mgr, setup, taken, guard=None, skip_existing=False, existing=KEEP):
+    """Activate `setup`, give its files names no earlier render used, render, check the files.
+    existing: what to do with files already on disk from before this batch:
+      keep (default) - leave them, this render saves under the next free name (view_2.exr)
+      overwrite      - replace them
+      skip           - do not render a setup whose files all exist (otherwise like keep)
     Returns a status string."""
+    existing = _policy(existing, skip_existing)
     errors = mgr.apply(setup["id"])
     try:
         rt.renderSceneDialog.close()  # Max ignores render settings changed while the dialog is open
     except Exception:
         pass
     slots = _output_slots()
-    notes = _make_unique(slots, setup["name"], taken)
+    if existing == SKIP and slots and all(_exists(s.path, s.deep) for s in slots):
+        return "skipped: output exists"
+    notes = _make_unique(slots, setup["name"], taken, existing)
     try:
-        if skip_existing and slots and all(os.path.isfile(s.path) for s in slots):
-            return "skipped: output exists"
         for s in slots:
             folder = os.path.dirname(s.path)
             if folder:
                 os.makedirs(folder, exist_ok=True)
         t0 = time.time() - 1
         rt.execute("max quick render")
-        missing = [s.kind for s in slots if not _written(s.path, t0)]
+        missing = [s.kind for s in slots if not _written(s.path, t0, s.deep)]
     finally:
         for s in slots:  # the setup keeps its stored paths; the renames were for this render only
             try:
@@ -371,9 +493,10 @@ def busy():
     return _job is not None and _job["state"] == "running"
 
 
-def render_setups(mgr, keys, on_progress=None, should_cancel=None, skip_existing=False):
-    """Render setups in order, blocking. Returns a list of (path, status)."""
+def render_setups(mgr, keys, on_progress=None, should_cancel=None, skip_existing=False, existing=KEEP):
+    """Render setups in order, blocking. Returns a list of (path, status). existing: see render_one."""
     global _job
+    existing = _policy(existing, skip_existing)
     setups = expand(mgr, keys)
     if busy():
         raise RuntimeError("A batch render is already running")
@@ -389,7 +512,7 @@ def render_setups(mgr, keys, on_progress=None, should_cancel=None, skip_existing
                     on_progress(i, len(setups), mgr.path(s))
                 _job.update(index=i, current=mgr.path(s))
                 try:
-                    st = render_one(mgr, s, taken, guard, skip_existing)
+                    st = render_one(mgr, s, taken, guard, existing=existing)
                 except Exception as e:
                     st = "failed: %s" % e
                 results.append((mgr.path(s), st))
@@ -406,9 +529,10 @@ def _new_job(setups):
             "cancel": False, "started": time.time(), "finished": None, "ids": [s["id"] for s in setups]}
 
 
-def start(mgr, keys, skip_existing=False):
-    """Start a batch that renders one setup per Qt event-loop turn; returns at once."""
+def start(mgr, keys, skip_existing=False, existing=KEEP):
+    """Start a batch that renders one setup per Qt event-loop turn; returns at once. existing: see render_one."""
     global _job
+    existing = _policy(existing, skip_existing)
     if busy():
         raise RuntimeError("A batch render is already running")
     setups = expand(mgr, keys)
@@ -432,7 +556,7 @@ def start(mgr, keys, skip_existing=False):
         s = setups[i]
         job.update(index=i, current=mgr.path(s))
         try:
-            st = render_one(mgr, s, taken, guard, skip_existing)
+            st = render_one(mgr, s, taken, guard, existing=existing)
         except Exception as e:
             st = "failed: %s" % e
         job["results"].append({"setup": mgr.path(s), "status": st})

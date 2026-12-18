@@ -9,10 +9,12 @@ def register(mcp, call):
         return call("ui_batch_preflight", ids=setups)
 
     @mcp.tool()
-    def start_batch_render(setups: list[str], skip_existing: bool = False) -> dict:
+    def start_batch_render(setups: list[str], existing: str = "keep") -> dict:
         """Render setups/folders in the background, unattended (no dialogs; files that several setups would
-        share get the setup name appended). Returns at once; follow it with batch_render_status. Ask first."""
-        return call("ui_batch_start", ids=setups, skip_existing=skip_existing)
+        share get the setup name appended). existing: what to do with files already on disk: "keep" (default,
+        the render saves under the next free name, e.g. view_2.exr), "overwrite", or "skip" (leave out setups
+        whose files all exist). Returns at once; follow it with batch_render_status. Ask first."""
+        return call("ui_batch_start", ids=setups, existing=existing)
 
     @mcp.tool()
     def batch_render_status() -> dict:
