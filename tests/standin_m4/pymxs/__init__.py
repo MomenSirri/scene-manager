@@ -190,6 +190,7 @@ class Runtime:
             "gi_on": True, "gi_primary_type": 2, "gi_secondary_type": 3, "lightcache_subdivs": 1000,
             "options_displacement": True, "options_maxDepth_on": False, "options_maxDepth": 5,
             "output_splitgbuffer": False, "output_splitfilename": "", "output_saveRawFile": False,
+            "output_on": True, "output_splitbitmap": None, "output_separateFolders": False,
             "output_rawFileName": "", "colorMapping_type": 6, "system_region_x": 64,
             "environment_gi_on": False, "filter_kernel": None, "colorMapping_darkMult": 1.0})
         self.CoronaRenderer = MaxClass("CoronaRenderer", "RendererClass", {
@@ -331,6 +332,15 @@ class Runtime:
             return None
         if s == "max quick render":
             return self._quick_render()
+        if "RegisterNotification SM_batchDialogCB" in s:
+            self.mxs_globals["watch"] = True
+            return None
+        if "UnRegisterNotification id:#sm_batch" in s:
+            self.mxs_globals["watch"] = False
+            return None
+        if s == "SM_batchDialogs = #()":
+            self.mxs_globals["dialogs"] = []
+            return None
         if s == "SM_batchDialogs":
             return list(self.mxs_globals.get("dialogs", []))
         return None  # other MAXScript: ignored by the stand-in
@@ -342,25 +352,61 @@ class Runtime:
         self.quiet = bool(b)
 
     def _quick_render(self):
-        """Writes every output file like Max would. Outside quiet mode an existing file raises,
-        standing in for the modal "File Exists" dialog that stopped the batch."""
+        """Writes every output file the way Max 2026 + V-Ray 7.40 did in the live probes (tests/live/io8tuc):
+        - main output: name.ext (name0000.ext for a range); an existing one is Max's "File Exists" dialog,
+          which quiet mode skips;
+        - V-Ray frame buffer on (output_on): Max element file names are ignored; elements are written only as
+          V-Ray channels <split>.<element>.0000.ext (+ RGB_color, Alpha), per-channel sub folders with
+          output_separateFolders, and only once output_splitbitmap holds a saved bitmap;
+          frame buffer off: Max writes each element to its own file name, no channels;
+        - raw: <raw>.0000.ext, only with the frame buffer on;
+        - an existing V-Ray file is V-Ray's "File Exists" dialog, shown even in quiet mode. Here an unanswered
+          dialog raises; with the batch's dialog watcher registered it is answered Overwrite and logged."""
         import os
         r = self.renderers.current
-        files = []
+        vray = str(r._cls).startswith("V_Ray")
+        vfb = vray and getattr(r, "output_on", True)
+        main, files = [], []
         if self.rendSaveFile and self.rendOutputFilename:
-            files.append(self.rendOutputFilename)
-        if self._elmgr.active:
-            files += [self._elmgr.files[i] for i, el in enumerate(self._elmgr.els)
-                      if el.enabled and self._elmgr.files.get(i)]
-        if getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
-            files.append(r.output_rawFileName)
-        for f in files:
+            main.append(self.rendOutputFilename)
+        els = [(el, self._elmgr.files.get(i)) for i, el in enumerate(self._elmgr.els) if el.enabled] \
+            if self._elmgr.active else []
+        if not vfb:
+            main += [f for _, f in els if f]
+        if vfb and getattr(r, "output_saveRawFile", False) and getattr(r, "output_rawFileName", ""):
+            root, ext = os.path.splitext(r.output_rawFileName)
+            files.append(root + ".0000" + ext)
+        if vfb and r.output_splitgbuffer and r.output_splitfilename and r.output_splitbitmap is not None:
+            root, ext = os.path.splitext(r.output_splitfilename)
+            for ch in ["RGB_color", "Alpha"] + [str(el.elementName) for el, _ in els]:
+                if r.output_separateFolders:
+                    files.append(os.path.join(os.path.dirname(root), ch, "%s.%s.0000%s" % (os.path.basename(root), ch, ext)))
+                else:
+                    files.append("%s.%s.0000%s" % (root, ch, ext))
+        for f in main:
             if os.path.exists(f) and not self.quiet:
                 raise RuntimeError("File Exists dialog: " + f)
+        for f in files:
+            if os.path.exists(f):
+                if not self.mxs_globals.get("watch"):
+                    raise RuntimeError("V-Ray File Exists dialog: " + f)
+                self.mxs_globals.setdefault("dialogs", []).append("File Exists -> overwrite")
+        for f in main + files:
             os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
             open(f, "w").write("img")
-        self.rendered.append(files)
+        self.rendered.append(main + files)
         return True
+
+    def Bitmap(self, w, h, fileName=""):
+        return MaxObj(MaxClass("Bitmap"), {"width": w, "height": h, "filename": fileName})
+
+    def save(self, bm):
+        import os
+        os.makedirs(os.path.dirname(bm.filename) or ".", exist_ok=True)
+        open(bm.filename, "w").write("bm")
+
+    def close(self, bm):
+        pass
 
     def setSaveRequired(self, b):
         self._save_required = b

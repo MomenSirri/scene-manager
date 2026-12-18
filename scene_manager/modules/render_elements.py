@@ -2,12 +2,23 @@
 
 Max API: maxOps.GetCurRenderElementMgr() -> NumRenderElements(), GetRenderElement i, .elementName, .enabled,
 SetRenderElementFilename i path, GetElementsActive(), SetElementsActive bool.
-V-Ray renderer properties (CHECK IN MAX): output_splitgbuffer, output_splitfilename, output_saveRawFile, output_rawFileName.
+V-Ray renderer properties: output_on, output_splitgbuffer, output_splitfilename, output_splitbitmap,
+output_separateFolders, output_saveRawFile, output_rawFileName.
+
+Checked live in 3ds Max 2026 + V-Ray 7.40 (tests/live/io8tuc probes, 2026-12-18):
+- While the V-Ray frame buffer is on (output_on), V-Ray ignores the 3ds Max render element file names: element
+  files are written only as V-Ray "separate render channels" (or inside the raw file). With output_on off,
+  3ds Max writes each element to its own file name.
+- Setting output_splitgbuffer + output_splitfilename by script is not enough: V-Ray writes no channel files
+  until output_splitbitmap holds a bitmap (that assignment refuses strings and unsaved bitmaps). Any saved
+  bitmap will do, once; the channel files are then named from output_splitfilename:
+  <name>.<channel>.<frame 4 digits>.<ext>, in one sub folder per channel with output_separateFolders.
 """
 import os
 
 from pymxs import runtime as rt
 
+from .. import config
 from ..core import tokens
 from ..core.module_base import Module, Prop
 from ..core.registry import register
@@ -37,6 +48,39 @@ def element_name(el):
 
 def _is_vray():
     return rprops.current_kind() in ("vray", "vray_gpu")
+
+
+def vfb_on(r=None):
+    """True if V-Ray renders to its own frame buffer (then 3ds Max element file names are ignored)."""
+    r = r if r is not None else rprops.current()
+    return bool(rprops.read(r, ["output_on"]))
+
+
+def arm_split(r=None):
+    """Make V-Ray actually write its separate channels: give output_splitbitmap a saved bitmap if it has none
+    (or one whose file is gone, which also makes reading the property throw). Returns True if it was set."""
+    r = r if r is not None else rprops.current()
+    if rprops.find_prop(r, ["output_splitbitmap"]) is None:
+        return False
+    try:
+        bm = rt.getProperty(r, rt.Name("output_splitbitmap"))
+        if bm is not None and os.path.isfile(str(bm.filename)):
+            return False
+    except Exception:
+        pass  # "Error opening bitmap": its file was deleted
+    path = str(config.HOME / "vray_split_bitmap.png")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    bm = rt.Bitmap(8, 8, fileName=path)
+    rt.save(bm)
+    rt.close(bm)
+    rt.setProperty(r, rt.Name("output_splitbitmap"), bm)
+    return True
+
+
+def set_split_path(r, path):
+    """Channel file name for V-Ray separate channels, armed so V-Ray writes it."""
+    rprops.write(r, VRAY_PROPS["vray_split_path"], path)
+    arm_split(r)
 
 
 def _ensure_folder(path):
@@ -107,6 +151,8 @@ class RenderElementsModule(Module):
                     if values.get(flag):
                         _ensure_folder(path)
                     rprops.write(r, VRAY_PROPS[k], path)
+            if values.get("vray_split"):
+                arm_split(r)
         if missing:
             raise RuntimeError("not in the scene: %s" % ", ".join(sorted(missing)))
 
