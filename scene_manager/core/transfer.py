@@ -201,7 +201,7 @@ def import_max_file(mgr, path):
     _quiet = True
     try:
         with pymxs.undo(False):
-            rt.mergeMAXFile(path, rt.Array(*names), rt.Name("select"), rt.Name("autoRenameDups"), quiet=True)
+            rt.mergeMAXFile(path, list(names), rt.Name("select"), rt.Name("autoRenameDups"), quiet=True)
     finally:
         _quiet = False
     incoming = [n for n in data_nodes() if _handle(n) not in before]
