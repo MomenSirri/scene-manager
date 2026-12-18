@@ -47,6 +47,24 @@ def planned_output(mgr, setup):
     return ""
 
 
+def template_issues(mgr, setup):
+    """Bad output path templates of a setup: syntax, unknown tokens, characters Windows refuses.
+
+    New values are checked when they are set (core.validate); this catches paths stored before that
+    check existed, or inherited from a folder or the baseline (re-test 2026-12-18, #2)."""
+    custom = list(((mgr.effective(setup).get("output_builder") or {}).get("custom") or {}).keys())
+    out = []
+    checks = [("output", "save_file", "path", "Output")]
+    checks += [("render_elements", flag, key, label) for flag, key, label in (
+        ("vray_raw", "vray_raw_path", "V-Ray raw file"), ("vray_split", "vray_split_path", "V-Ray channels file"),
+        ("active", "element_path", "Element files"))]
+    for module, flag, key, label in checks:
+        vals = _stored_values(mgr, setup, module)
+        if vals.get(flag) and isinstance(vals.get(key), str) and vals[key].strip():
+            out.extend(tokens.template_problems(vals[key], custom, what=label))
+    return out
+
+
 def _planned_extra(mgr, setup):
     """V-Ray raw / split paths the setup would write (from its stored values or the baseline)."""
     vals = _stored_values(mgr, setup, "render_elements")
@@ -87,10 +105,12 @@ def preflight(mgr, keys):
             node = nodes.resolve(camera)
             if node is None or not nodes.is_camera(node):
                 entry.issues.append("Stored camera unavailable")
+        entry.issues.extend(template_issues(mgr, setup))
         try:
             entry.output = planned_output(mgr, setup)
         except (ValueError, KeyError, IndexError, AttributeError, TypeError):
-            entry.issues.append("Invalid output template")
+            if not entry.issues:
+                entry.issues.append("Invalid output template")
         if entry.output:
             by_output.setdefault(os.path.normcase(entry.output), []).append(entry)
         for key, path in _planned_extra(mgr, setup):
@@ -325,6 +345,9 @@ def abort_current_render():
 def render_one(mgr, setup, taken, guard=None, skip_existing=False):
     """Activate `setup`, give its files unique names within the batch, render, check the files.
     Returns a status string."""
+    bad = template_issues(mgr, setup)
+    if bad:  # do not spend an hour rendering into a path Windows refuses
+        return "failed: " + "; ".join(bad)
     errors = mgr.apply(setup["id"])
     try:
         rt.renderSceneDialog.close()  # Max ignores render settings changed while the dialog is open

@@ -3,6 +3,13 @@
 The app ships as one zip (app/release/SceneManager-win.zip, or the same file in pieces .001, .002, ...). It is unpacked once per version into
 ~/.scene_manager/app/<stamp>/ and started from there, so later launches are instant. 3ds Max only starts
 the bridge and the app; the app then connects by itself and reconnects when Max restarts.
+
+Which build starts (newest wins):
+1. config "app_path" (an exe chosen by hand), always;
+2. app/release/win-unpacked/Scene Manager.exe, the folder `npm run build:win` writes, when it is newer
+   than the zip. Before, the toolbar button kept opening the old zipped app after a rebuild until
+   someone re-zipped it (re-test 2026-12-18, N2);
+3. the zip (or its pieces), unpacked once per version.
 """
 import os
 import shutil
@@ -15,16 +22,53 @@ from . import config
 ROOT = Path(__file__).resolve().parent.parent
 ZIP = ROOT / "app" / "release" / "SceneManager-win.zip"
 EXE_NAME = "Scene Manager.exe"
+UNPACKED = ZIP.parent / "win-unpacked"
+
+
+def _unpacked_build():
+    """(exe, build time) of app/release/win-unpacked, or None. The build time is that of resources/app.asar,
+    which electron-builder writes on every build (the exe itself is Electron's and keeps an old date)."""
+    exe = UNPACKED / EXE_NAME
+    if not exe.is_file():
+        return None
+    asar = UNPACKED / "resources" / "app.asar"
+    try:
+        built = max(asar.stat().st_mtime if asar.is_file() else 0, exe.stat().st_mtime)
+    except OSError:
+        return None
+    return str(exe), built
+
+
+def _zip_time():
+    """Time of the zip build (newest piece), or None when there is none."""
+    parts = sorted(ZIP.parent.glob(ZIP.name + ".[0-9][0-9][0-9]")) if ZIP.parent.is_dir() else []
+    times = [p.stat().st_mtime for p in parts] + ([ZIP.stat().st_mtime] if ZIP.is_file() else [])
+    return max(times) if times else None
+
+
+def which_build():
+    """Where the toolbar button's app comes from: {"source": "config" | "unpacked" | "zip" | None, "exe", "why"}.
+    Does not unpack anything."""
+    custom = config.load().get("app_path")
+    if custom and os.path.isfile(custom):
+        return {"source": "config", "exe": custom, "why": "app_path in config.json"}
+    unpacked, zipped = _unpacked_build(), _zip_time()
+    if unpacked and (zipped is None or unpacked[1] > zipped):
+        return {"source": "unpacked", "exe": unpacked[0],
+                "why": "win-unpacked build is newer than the zip" if zipped else "no zip, using win-unpacked"}
+    if zipped is not None:
+        return {"source": "zip", "exe": None, "why": "zip is the newest build"}
+    return {"source": None, "exe": None, "why": "no app build in %s" % ZIP.parent}
 
 
 def _app_exe():
-    """Path of the unpacked app, unpacking the zip first when it is new. None when there is no app build."""
-    custom = config.load().get("app_path")
-    if custom and os.path.isfile(custom):
-        return custom
-    parts = sorted(ZIP.parent.glob(ZIP.name + ".[0-9][0-9][0-9]")) if ZIP.parent.is_dir() else []
-    if not ZIP.is_file() and not parts:
+    """Path of the app to start, unpacking the zip first when it is new. None when there is no app build."""
+    pick = which_build()
+    if pick["source"] in ("config", "unpacked"):
+        return pick["exe"]
+    if pick["source"] is None:
         return None
+    parts = sorted(ZIP.parent.glob(ZIP.name + ".[0-9][0-9][0-9]")) if ZIP.parent.is_dir() else []
     base = config.HOME / "app"
     if ZIP.is_file():
         source, st = ZIP, ZIP.stat()
@@ -63,11 +107,13 @@ def _stop_other_builds(exe):
     at a time) and a new build never starts until the user closes the window by hand."""
     if os.name != "nt":
         return
-    # only our own builds (under ~/.scene_manager/app): other products can use the same program name
-    base = str(config.HOME / "app").rstrip("\\/") + os.sep
+    # only our own builds (unpacked zips under ~/.scene_manager/app, and app/release/win-unpacked):
+    # other products can use the same program name
+    bases = [str(config.HOME / "app").rstrip("\\/") + os.sep, str(UNPACKED).rstrip("\\/") + os.sep]
+    ours = " -or ".join("$_.Path.StartsWith('%s', [StringComparison]::OrdinalIgnoreCase)" % b.replace("'", "''") for b in bases)
     script = ("Get-Process -Name 'Scene Manager' -ErrorAction SilentlyContinue | "
-              "Where-Object { $_.Path -and $_.Path.StartsWith('%s', [StringComparison]::OrdinalIgnoreCase) -and $_.Path -ne '%s' } | "
-              "Stop-Process -Force" % (base.replace("'", "''"), exe.replace("'", "''")))
+              "Where-Object { $_.Path -and (%s) -and $_.Path -ne '%s' } | "
+              "Stop-Process -Force" % (ours, exe.replace("'", "''")))
     try:
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout=15,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

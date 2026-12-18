@@ -76,4 +76,10 @@ def bring_to_front(exe=None):
     return True
 
 
-COMMANDS = {"ui_app_attach": ui_app_attach}
+def app_build_info():
+    """Which app build the Max toolbar button starts (config app_path, app/release/win-unpacked, or the zip)."""
+    from .. import app_launcher
+    return app_launcher.which_build()
+
+
+COMMANDS = {"ui_app_attach": ui_app_attach, "app_build_info": app_build_info}

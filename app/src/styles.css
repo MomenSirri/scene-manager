@@ -89,6 +89,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: up
 .tree-row.active .name { color: #6bb5ff; font-weight: 600; }
 .tree-row.drop-in { border-color: var(--teal); background: rgba(42, 212, 196, .12); } .tree-row.drop-before { box-shadow: 0 -2px 0 var(--teal); }
 .tree-row .name { flex: 1; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row .twin { flex: none; font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 8px; color: #ffcf70; background: rgba(255, 190, 70, .14); cursor: help; }
 .tree-row .col, .tree-head .col { width: 70px; flex: none; color: var(--l2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-head .col { color: var(--l3); } .tree-row .count { color: var(--l3); }
 .chev { width: 14px; height: 18px; border: 0; background: none; color: var(--l2); padding: 0; display: grid; place-items: center; flex: none; }

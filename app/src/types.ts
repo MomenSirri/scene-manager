@@ -12,6 +12,8 @@ export interface Schema { groups: Group[]; modules: ModuleSchema[] }
 export interface Item {
   id: string; type: "setup" | "folder"; name: string; parent: string | null; color: string | null;
   tags: string[]; description: string; thumb: boolean; summary?: Record<string, string>;
+  /** Paths of other setups/folders with the same name (in other folders). */
+  same_name?: string[];
 }
 export interface State {
   file: string; renderer: string; active: string | null; baseline: boolean; items: Item[];
